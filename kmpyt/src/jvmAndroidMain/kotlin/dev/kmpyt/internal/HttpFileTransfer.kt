@@ -18,8 +18,8 @@ import java.security.MessageDigest
 
 internal class StaleDownloadException : IOException("Download operation was superseded.")
 internal class PermanentDownloadException(message: String) : IOException(message)
-internal class RetryableDownloadException(message: String, val retryAfterSeconds: Long? = null) : IOException(message)
-internal class ExpiredResourceException : IOException("Authorized media resource expired")
+internal class RetryableDownloadException(message: String, val retryAfterSeconds: Long? = null, val httpStatus: Int? = null) : IOException(message)
+internal class ExpiredResourceException(val httpStatus: Int? = null) : IOException("Authorized media resource expired")
 
 internal data class FileTransferRequest(
     val url: String,
@@ -122,9 +122,9 @@ internal class HttpDownloadTransfer(
             val connection = opened.connection
             try {
                 val status = connection.responseCode
-                if (refreshOnExpiry && status in listOf(401, 403, 410)) throw ExpiredResourceException()
+                if (refreshOnExpiry && status in listOf(401, 403, 410)) throw ExpiredResourceException(status)
                 if (DownloadProtocol.isRetryableStatus(status)) {
-                    throw RetryableDownloadException("Server returned HTTP $status.", DownloadProtocol.retryAfterSeconds(connection.getHeaderField("Retry-After")))
+                    throw RetryableDownloadException("Server returned HTTP $status.", DownloadProtocol.retryAfterSeconds(connection.getHeaderField("Retry-After")), status)
                 }
                 val etag = connection.getHeaderField("ETag")
                 val modified = connection.getHeaderField("Last-Modified")

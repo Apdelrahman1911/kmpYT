@@ -1,5 +1,6 @@
 package dev.kmpyt.extraction
 
+import dev.kmpyt.downloads.DownloadProtocol
 import io.ktor.client.HttpClient
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
@@ -108,8 +109,10 @@ class YouTubeSabrTransfer(client: HttpClient, private val limits: SabrTransferLi
         onProgress: suspend (SabrTransferProgress) -> Unit = {},
         nowEpochMs: () -> Long = { 0 },
         onResponse: suspend (SabrTransferResponseDiagnostic) -> Unit = {},
-        integrityAccess: YouTubeSabrIntegrityAccess? = null): SabrTransferResult {
+        integrityAccess: YouTubeSabrIntegrityAccess? = null,
+        gateDeadlineEpochMs: Long? = null): SabrTransferResult {
         require(Regex("[A-Za-z0-9_-]{11}").matches(source.videoId))
+        require(gateDeadlineEpochMs == null || gateDeadlineEpochMs >= 0) { "Invalid gate deadline timestamp." }
         require(source.endpoint.length <= 65_536 && source.formats.size in 1..512)
         require(source.ustreamerConfig.isNotEmpty() && source.ustreamerConfig.size <= minOf(limits.wire.maxFieldBytes, 98_304))
         val selected = listOfNotNull(selection.audio, selection.video)
@@ -163,7 +166,8 @@ class YouTubeSabrTransfer(client: HttpClient, private val limits: SabrTransferLi
             onCheckpoint(state)
             onProgress(SabrTransferProgress(state.tracks.sumOf { t -> t.coverage.sumOf { it.length } }, total, state.httpBytes, state.nextRequestNumber - 1))
         }
-        var retries = 0; var attempts = 0; var backoff = 0L
+        var retries = 0; var gateRetries = 0; var attempts = 0; var backoff = 0L
+        var firstAttemptEpochMs: Long? = null
         publish()
         while (!complete(state)) {
             currentCoroutineContext().ensureActive()
@@ -173,6 +177,7 @@ class YouTubeSabrTransfer(client: HttpClient, private val limits: SabrTransferLi
             // Native adapters supply their clock. Only a SOURCE-DECLARED expiry
             // can request refresh; HTTP403/protection never establishes expiry.
             val now = nowEpochMs()
+            if (firstAttemptEpochMs == null) firstAttemptEpochMs = now
             if (now > 0 && source.expiresAtEpochMs?.let { it <= now } == true)
                 fail("SABR_SOURCE_URL_EXPIRED")
             val rn = state.nextRequestNumber
@@ -253,7 +258,22 @@ class YouTubeSabrTransfer(client: HttpClient, private val limits: SabrTransferLi
                         currentStage = SabrTransferFailureStage.RESPONSE_HEADERS
                         val status = response.status.value
                         responseHttpStatus = status
-                        if (status in setOf(401, 403, 429)) fail("SABR_HTTP_ACCESS_OR_RATE_LIMIT", status)
+                        if (status in setOf(401, 403, 429)) {
+                            val currentNow = nowEpochMs()
+                            val gateBudgetEnd = gateDeadlineEpochMs?.let { deadline ->
+                                val started = firstAttemptEpochMs ?: currentNow
+                                val budgetLimit = if (started > Long.MAX_VALUE - GATE_RETRY_BUDGET_MS) Long.MAX_VALUE
+                                    else started + GATE_RETRY_BUDGET_MS
+                                minOf(deadline, budgetLimit)
+                            }
+                            if (gateBudgetEnd != null && currentNow < gateBudgetEnd) {
+                                val retryAfterMs = if (status == 429) {
+                                    DownloadProtocol.retryAfterSeconds(response.headers[HttpHeaders.RetryAfter])?.times(1_000L)
+                                } else null
+                                throw GateRetryTransfer(gateBudgetEnd - currentNow, retryAfterMs)
+                            }
+                            fail("SABR_HTTP_ACCESS_OR_RATE_LIMIT", status)
+                        }
                         if (status in 500..599 || status == 408) throw RetryableTransfer(status, RetryableReason.HTTP_RETRYABLE_STATUS)
                         if (status in 300..399) {
                             response.headers[HttpHeaders.Location]?.let { checkedResource(it) }
@@ -486,12 +506,21 @@ class YouTubeSabrTransfer(client: HttpClient, private val limits: SabrTransferLi
                     state = state.copy(activeEndpoint = target, protocolRedirects = state.protocolRedirects + target)
                 }
                 retries = 0
+                gateRetries = 0
                 backoff = roundBackoff
                 currentStage = SabrTransferFailureStage.CALLBACK
                 publish()
                 receipt(if (action == SabrResponseProtectionAction.OPTIONAL_REFRESH_WITH_MEDIA && integrityCode != null)
                     "SABR_AUTHORIZED_MEDIA_OPTIONAL_CONTEXT_REFRESH_UNAVAILABLE" else "SABR_RESPONSE_CLASSIFIED")
             } catch (cancelled: CancellationException) { throw cancelled
+            } catch (failure: GateRetryTransfer) {
+                transportFailureType = RetryableReason.HTTP_GATE_RETRY.name
+                failureFrames = safeFailureFrames(failure)
+                receipt("SABR_GATE_RETRY_PENDING", failed = true)
+                publish()
+                val baseBackoff = gateBackoffMs(gateRetries, failure.remainingMs)
+                backoff = minOf(maxOf(baseBackoff, failure.retryAfterMs ?: 0L), failure.remainingMs)
+                gateRetries++
             } catch (failure: SabrTransferException) {
                 receipt(failure.code, failed = true)
                 onCheckpoint(state); throw SabrTransferException(failure.code, state, failure.httpStatus, protectionStatus, diagnostics.toList())
@@ -792,10 +821,23 @@ class YouTubeSabrTransfer(client: HttpClient, private val limits: SabrTransferLi
         val sequence: Int, val startMs: Long, val durationMs: Long, val initialization: Boolean, var received: Long = 0,
         val ignored: Boolean = false)
     private class StagedWrite(val formatId: SabrFormatId, val offset: Long, val bytes: ByteArray)
+    private fun gateBackoffMs(attempt: Int, remainingMs: Long): Long {
+        val base = limits.retryDelayMs.coerceAtMost(limits.maxBackoffMs)
+        if (base <= 0L) return 0L
+        val factor = 1L shl attempt.coerceIn(0, 30)
+        val doubled = if (base > limits.maxBackoffMs / factor) limits.maxBackoffMs else base * factor
+        return minOf(doubled, limits.maxBackoffMs, remainingMs)
+    }
+
     private enum class RetryableReason {
-        HTTP_RETRYABLE_STATUS, HTTP_CONTENT_LENGTH_MISMATCH, MEDIA_END_MISSING, RESPONSE_TIMEOUT,
+        HTTP_RETRYABLE_STATUS, HTTP_GATE_RETRY, HTTP_CONTENT_LENGTH_MISMATCH, MEDIA_END_MISSING, RESPONSE_TIMEOUT,
     }
     private class RetryableTransfer(val status: Int?, val reason: RetryableReason) : Exception("SABR_TRANSIENT_TRANSFER")
+    private class GateRetryTransfer(val remainingMs: Long, val retryAfterMs: Long? = null) : Exception("SABR_GATE_RETRY")
+
+    private companion object {
+        const val GATE_RETRY_BUDGET_MS = 15_000L
+    }
 }
 
 private fun sabrInt(number: Int, value: Long) = SabrWireField(number, SabrWireValue.Varint(value.toULong()))

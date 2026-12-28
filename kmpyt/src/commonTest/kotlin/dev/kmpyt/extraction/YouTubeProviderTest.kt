@@ -215,7 +215,7 @@ class YouTubeProviderTest {
         assertTrue(result.diagnostics.any { it.code == "PARSER_LIMIT_OR_INVALID_DATA" })
     }
 
-    @Test fun declaredAdWaitProducesImmediatelyAvailableRepresentationsWithoutDelayDiagnostic() {
+    @Test fun declaredAdWaitSetsAvailabilityDeadlineAndEmitsDelayDiagnostic() {
         val body = buildJsonObject {
             putJsonObject("videoDetails") { put("videoId", "ABCDEFGHIJK"); put("title", "Ad-bearing video") }
             putJsonObject("playabilityStatus") { put("status", "OK") }
@@ -267,8 +267,8 @@ class YouTubeProviderTest {
         val result = provider.parse(context, body)
         val representations = result.media.single().representations
         assertEquals(2, representations.size)
-        assertTrue(representations.all { it.selectable && it.availableAtEpochMs == null })
-        assertTrue(result.diagnostics.none { it.code == "PLAYBACK_AVAILABILITY_DELAY" })
+        assertTrue(representations.all { it.selectable && it.availableAtEpochMs == context.nowEpochMs + 10_000L })
+        assertTrue(result.diagnostics.any { it.code == "PLAYBACK_AVAILABILITY_DELAY" })
         assertTrue(result.diagnostics.none { it.code == "PLAYBACK_AVAILABILITY_UNSUPPORTED" })
     }
 

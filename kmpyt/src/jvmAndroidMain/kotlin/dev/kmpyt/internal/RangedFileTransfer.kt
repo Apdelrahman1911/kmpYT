@@ -40,9 +40,9 @@ internal class RangedFileTransfer(private val allowLocalHttp: Boolean,
             connection(c)
             checkCurrent()
             val status = c.responseCode
-            if (status in listOf(401,403,410)) throw ExpiredResourceException()
+            if (status in listOf(401,403,410)) throw ExpiredResourceException(status)
             if (DownloadProtocol.isRetryableStatus(status)) {
-                throw RetryableDownloadException("Server returned HTTP $status.", DownloadProtocol.retryAfterSeconds(c.getHeaderField("Retry-After")))
+                throw RetryableDownloadException("Server returned HTTP $status.", DownloadProtocol.retryAfterSeconds(c.getHeaderField("Retry-After")), status)
             }
             if (status != 206) throw PermanentDownloadException("Byte-range segment requires an exact HTTP 206 response")
             val actual = DownloadProtocol.parseContentRange(c.getHeaderField("Content-Range"))

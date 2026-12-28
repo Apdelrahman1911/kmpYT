@@ -20,13 +20,23 @@ import java.util.Locale
 /** Caller-owned files and resumable checkpoints; no app database, UI, or background scheduler. */
 internal class FileDownloadCoordinator(private val processor: FileMediaProcessor, private val client: HttpClient,
     private val platformName: String, private val allowLocalHttp: Boolean = false,
-    tuning: dev.kmpyt.ProgressiveDownloadTuning = dev.kmpyt.ProgressiveDownloadTuning.Default) {
+    tuning: dev.kmpyt.ProgressiveDownloadTuning = dev.kmpyt.ProgressiveDownloadTuning.Default,
+    private val nowEpochMs: () -> Long = System::currentTimeMillis) {
     private val sectioning = TransferSectioning(tuning.connections, tuning.sectionBytes)
     private val json = Json { ignoreUnknownKeys = true }
     private companion object {
         val activeDestinations = ConcurrentHashMap<String, Boolean>()
         const val MAX_CHECKPOINT_BYTES = 8_000_000
+        const val GATE_RETRY_DELAY_MS = 500L
+        const val GATE_MAX_BACKOFF_MS = 30_000L
+        const val GATE_RETRY_BUDGET_MS = 15_000L
         val SHA256 = Regex("[0-9a-f]{64}")
+
+        fun gateBackoffMs(attempt: Int, remainingMs: Long): Long {
+            val factor = 1L shl attempt.coerceIn(0, 30)
+            val doubled = if (GATE_RETRY_DELAY_MS > GATE_MAX_BACKOFF_MS / factor) GATE_MAX_BACKOFF_MS else GATE_RETRY_DELAY_MS * factor
+            return minOf(doubled, GATE_MAX_BACKOFF_MS, remainingMs)
+        }
     }
 
     suspend fun download(input: PlannedDownload, destinationPath: String,
@@ -35,7 +45,9 @@ internal class FileDownloadCoordinator(private val processor: FileMediaProcessor
         YouTubeDownloadPolicy.requirePlan(input)
         require(input.credentialRef == null) { "This adapter supports anonymous inspected resources; account credentials are not accepted." }
         YouTubeFormatCapabilities.downloadProblem(input.primary, input.audio, platformName)?.let { error(it) }
-        SourceAvailability.await(input)
+        require(listOfNotNull(input.primary.availableAtEpochMs, input.audio?.availableAtEpochMs).all { it >= 0 }) {
+            "Invalid source availability timestamp."
+        }
         val destination = File(destinationPath).canonicalFile
         val key = destination.path.let { if (System.getProperty("os.name").orEmpty().startsWith("Windows", true)) it.lowercase(Locale.ROOT) else it }
         check(activeDestinations.putIfAbsent(key, true) == null) { "Another download is using this destination." }
@@ -155,11 +167,15 @@ internal class FileDownloadCoordinator(private val processor: FileMediaProcessor
                             val expected = MediaStorageSpace.declaredBytes(listOfNotNull(plan.primary, plan.audio))
                             MediaStorageSpace.requireAvailable(directory,
                                 expected - minOf(expected, MediaStorageSpace.checkedSum(states.map { it.bytes })))
+                            val gateDeadline = listOfNotNull(plan.primary.availableAtEpochMs, plan.audio?.availableAtEpochMs).maxOrNull()
+                            var firstAttemptEpochMs: Long? = null
                             TransferCoordinator().run(plan, states, ::current, { part, initial, progress ->
                                 val file = File(directory, part.key)
                                 var state = initial
                                 var attempt = 0
+                                var gateAttempt = 0
                                 while (true) {
+                                    if (firstAttemptEpochMs == null) firstAttemptEpochMs = nowEpochMs()
                                     try {
                                         val result = if (part.resource.rangeStart != null)
                                             RangedFileTransfer(allowLocalHttp, { active.set(it) }).fetch(part, state, file, plan, ::current) { update, speed ->
@@ -183,6 +199,26 @@ internal class FileDownloadCoordinator(private val processor: FileMediaProcessor
                                         }
                                         return@run result
                                     } catch (error: IOException) {
+                                        val isGateStatus = (error is ExpiredResourceException && error.httpStatus in setOf(401, 403)) ||
+                                            (error is RetryableDownloadException && error.httpStatus == 429)
+                                        if (isGateStatus && gateDeadline != null) {
+                                            val now = nowEpochMs()
+                                            val started = firstAttemptEpochMs ?: now
+                                            val budgetLimit = if (started > Long.MAX_VALUE - GATE_RETRY_BUDGET_MS) Long.MAX_VALUE
+                                                else started + GATE_RETRY_BUDGET_MS
+                                            val gateBudgetEnd = minOf(gateDeadline, budgetLimit)
+                                            if (now < gateBudgetEnd) {
+                                                current()
+                                                val remaining = gateBudgetEnd - now
+                                                val baseBackoff = gateBackoffMs(gateAttempt, remaining)
+                                                val retryAfterMs = if (error is RetryableDownloadException && error.httpStatus == 429)
+                                                    error.retryAfterSeconds?.times(1_000L) else null
+                                                delay(minOf(maxOf(baseBackoff, retryAfterMs ?: 0L), remaining))
+                                                gateAttempt++
+                                                continue
+                                            }
+                                            if (gateAttempt > 0 || started < gateDeadline) throw error
+                                        }
                                         if (error is PermanentDownloadException || error is ExpiredResourceException ||
                                             error is InsufficientMediaStorageException || attempt >= 2) throw error
                                         current()

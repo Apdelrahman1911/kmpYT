@@ -401,7 +401,7 @@ class RefreshedProgressiveResumeTest {
             progressiveSelectionDigest(original.copy(primary = original.primary.copy(availableAtEpochMs = 25_000))))
     }
 
-    @Test fun nativeDownloadWaitsBeforeOpeningATemporarilyUnavailableMediaResource(): Unit = runBlocking {
+    @Test fun nativeDownloadRetriesOn403BeforeDeclaredAvailabilityDeadline(): Unit = runBlocking {
         val body = requireNotNull(javaClass.getResourceAsStream("/research/audio.m4a")).use { it.readBytes() }
         val directory = Files.createTempDirectory("kmpyt-availability-").toFile()
         val server = MockWebServer()
@@ -409,8 +409,9 @@ class RefreshedProgressiveResumeTest {
         var deadline = Long.MAX_VALUE
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-                firstRequestAt = System.currentTimeMillis()
-                return if (firstRequestAt < deadline) MockResponse().setResponseCode(403)
+                val now = System.currentTimeMillis()
+                if (firstRequestAt == 0L) firstRequestAt = now
+                return if (now < deadline) MockResponse().setResponseCode(403)
                 else MockResponse().setHeader("Content-Type", "audio/mp4").setBody(Buffer().write(body))
             }
         }
@@ -423,8 +424,8 @@ class RefreshedProgressiveResumeTest {
                 mimeType = "audio/mp4", codecs = "mp4a.40.2", sizeBytes = body.size.toLong(), availableAtEpochMs = deadline),
                 inspectionUrl = "https://www.youtube.com/watch?v=ABCDEFGHIJK", mediaId = "ABCDEFGHIJK")
             JvmYouTubeDownloader(http, allowLocalHttp = true).download(plan, output.path) {}
-            assertTrue(firstRequestAt >= deadline)
-            assertEquals(1, server.requestCount)
+            assertTrue(firstRequestAt < deadline, "Expected optimistic first request before deadline")
+            assertTrue(server.requestCount >= 2, "Expected retry after initial 403 before deadline")
             assertContentEquals(body, output.readBytes())
         } finally { http.close(); server.shutdown(); directory.deleteRecursively() }
     }

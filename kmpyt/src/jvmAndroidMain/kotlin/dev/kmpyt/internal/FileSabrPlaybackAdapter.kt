@@ -1,7 +1,5 @@
 package dev.kmpyt.internal
 
-import dev.kmpyt.extraction.SourceAvailability
-
 import dev.kmpyt.YouTubeNativePlaybackLimits
 import dev.kmpyt.YouTubePlaybackAdapter
 import dev.kmpyt.YouTubePlaybackEndpoint
@@ -42,7 +40,6 @@ internal class FileSabrPlaybackAdapter(
         try {
             return withContext(Dispatchers.IO) {
                 request.requireStaticSabr()
-                SourceAvailability.await(request.plan)
                 val tracks = listOfNotNull(request.plan.primary, request.plan.audio)
                 var total = 0L
                 for (track in tracks) {
@@ -158,7 +155,8 @@ private class FileSabrPlaybackResource(
     private val job = SupervisorJob()
     private val scope = CoroutineScope(job + Dispatchers.IO)
     private val session = YouTubeSabrStreamingSession(http, request, caches, scope, authorization,
-        SabrStreamingLimits(limits.maxCacheBytes, limits.chunkBytes, limits.waitTimeoutMs), nowEpochMs = System::currentTimeMillis)
+        SabrStreamingLimits(limits.maxCacheBytes, limits.chunkBytes, limits.waitTimeoutMs), nowEpochMs = System::currentTimeMillis,
+        gateDeadlineEpochMs = request.plan.primary.availableAtEpochMs)
     private val closing = AtomicBoolean(false)
     private val closed = CompletableDeferred<Unit>()
     private val sockets = ConcurrentHashMap.newKeySet<Socket>()

@@ -151,11 +151,11 @@ class YouTubeClient(
         return request
     }
 
-    /** Prepare the selected source for native playback after its declared availability wait. */
+    /** Prepare the selected source for native playback; any declared availability deadline acts as a retry ceiling. */
     @Throws(Exception::class)
     suspend fun preparePlayback(report: ExtractionReport, selection: YouTubeFormatSelection,
         mediaId: String = report.media.single().id): SourcePlaybackRequest = operation {
-        playbackPlan(report, selection, mediaId).also { SourceAvailability.await(it.plan) }
+        playbackPlan(report, selection, mediaId)
     }
 
     /**
@@ -172,7 +172,6 @@ class YouTubeClient(
                 if (request.plan.primary.transport == TransportKind.PROGRESSIVE) request.requireStaticProgressive()
                 else request.requireStaticSabr()
                 validatePlan(request.plan)
-                SourceAvailability.await(request.plan)
                 val adapter = requireNotNull(playbackAdapter) { "Supply a native YouTubePlaybackAdapter for static SABR playback." }
                 lifecycle.withLock {
                     check(playbackResources.size + openingPlaybackResources < 8) { "Close unused playback resources before opening another." }
@@ -233,7 +232,6 @@ class YouTubeClient(
         validatePlan(plan)
         require(destinationPath.isNotBlank()) { "Choose a destination path." }
         val native = requireNotNull(downloader) { "Supply a native YouTubeDownloader to save media on this platform." }
-        SourceAvailability.await(plan)
         native.download(plan, destinationPath, onProgress)
     }
 
@@ -412,7 +410,6 @@ class YouTubeClient(
         val url = representation.requireResourceUrl()
         UrlPolicy.validate(url)?.let { throw IllegalArgumentException(it) }
         YouTubeDownloadPolicy.requireResource(url, source, mediaId)
-        SourceAvailability.await(PlannedDownload(representation, inspectionUrl = source, mediaId = mediaId))
         val response = requests.execute(ResearchRequest("GET", url, stage = "selected-manifest"))
         require(response.url == url && response.status in 200..299) { "The selected manifest was not available at its declared URL." }
         val result = (if (representation.transport == TransportKind.HLS) HlsParser else DashParser).parse(url, response.body)

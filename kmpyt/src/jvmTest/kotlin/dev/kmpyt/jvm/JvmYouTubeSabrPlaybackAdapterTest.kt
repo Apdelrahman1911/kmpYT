@@ -136,7 +136,28 @@ class JvmYouTubeSabrPlaybackAdapterTest {
         }
     }
 
-    private class Fixture(noResponse: Boolean = false) : AutoCloseable {
+    @Test fun playbackAdapterPassesAvailabilityDeadlineAsGateRetryCeilingWithoutUpfrontSleep(): Unit = runBlocking {
+        val deadline = System.currentTimeMillis() + 5_000
+        Fixture(availableAtEpochMs = deadline, responses = listOf(
+            MockResponse().setResponseCode(403),
+            null,
+        )).use { fixture ->
+            val started = System.currentTimeMillis()
+            val resource = fixture.open()
+            try {
+                assertTrue(System.currentTimeMillis() - started < 1_000, "open() must not sleep upfront until the 5s deadline")
+                val endpoint = resource.endpoints.single()
+                assertContentEquals(fixture.body, fixture.get(endpoint.url).body)
+                assertEquals(2, fixture.server.requestCount)
+            } finally { resource.close() }
+        }
+    }
+
+    private class Fixture(
+        noResponse: Boolean = false,
+        availableAtEpochMs: Long? = null,
+        responses: List<MockResponse?>? = null,
+    ) : AutoCloseable {
         val body = requireNotNull(javaClass.getResourceAsStream("/research/audio.m4a")).use { it.readBytes() }
         val directory = Files.createTempDirectory("kmpyt-owned-playback-").toFile()
         val server = MockWebServer().apply { startLoopback() }
@@ -145,7 +166,7 @@ class JvmYouTubeSabrPlaybackAdapterTest {
         val format = SabrFormatId(140, 1uL, "authored")
         val request = SourcePlaybackRequest(SourcePlaybackMetadata("ABCDEFGHIJK", "Authored CC0 audio", MediaKind.AUDIO),
             PlannedDownload(Representation("140", endpoint, TrackRole.AUDIO, TransportKind.SABR, "audio/mp4",
-                codecs = "mp4a.40.2", sizeBytes = body.size.toLong(),
+                codecs = "mp4a.40.2", sizeBytes = body.size.toLong(), availableAtEpochMs = availableAtEpochMs,
                 sabr = YouTubeSabrResource("ABCDEFGHIJK", endpoint, "AQID", format, SabrClientInfo(1, "authored-test"))),
                 inspectionUrl = "https://www.youtube.com/watch?v=ABCDEFGHIJK", mediaId = "ABCDEFGHIJK"))
         val adapter = createJvmYouTubeSabrPlaybackAdapter(http, directory.path)
@@ -155,8 +176,14 @@ class JvmYouTubeSabrPlaybackAdapterTest {
             authorizations++
         }
         init {
-            server.enqueue(if (noResponse) MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE) else
-                MockResponse().setHeader("Content-Type", "application/vnd.yt-ump").setBody(Buffer().write(packet(body))))
+            if (responses != null) {
+                for (response in responses) {
+                    server.enqueue(response ?: MockResponse().setHeader("Content-Type", "application/vnd.yt-ump").setBody(Buffer().write(packet(body))))
+                }
+            } else {
+                server.enqueue(if (noResponse) MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE) else
+                    MockResponse().setHeader("Content-Type", "application/vnd.yt-ump").setBody(Buffer().write(packet(body))))
+            }
         }
         suspend fun open(): YouTubePlaybackResource = adapter.open(request, authorization)
         data class Response(val status: Int, val headers: Map<String, String>, val body: ByteArray)

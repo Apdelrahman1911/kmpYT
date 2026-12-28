@@ -35,7 +35,9 @@ class IosYouTubeDownloader(
         require(plan.credentialRef == null) { "The iOS adapter accepts anonymous inspected resources only." }
         require(plan.sabrCheckpoint == null) { "An external SABR checkpoint has no owned iOS track files. Retry the original destination instead." }
         YouTubeFormatCapabilities.downloadProblem(plan.primary, plan.audio, "iOS")?.let { error(it) }
-        SourceAvailability.await(plan)
+        val gateDeadlineEpochMs = listOfNotNull(plan.primary.availableAtEpochMs, plan.audio?.availableAtEpochMs).also { deadlines ->
+            require(deadlines.all { it >= 0 }) { "Invalid source availability timestamp." }
+        }.maxOrNull()
         val parts = TransferPlanning.parts(plan)
         val representations = listOfNotNull(plan.primary, plan.audio)
         representations.forEach { representation ->
@@ -74,7 +76,8 @@ class IosYouTubeDownloader(
                             sizes, sinks, validateResource = { validate(it, plan) }, checkpoint = checkpoint,
                             onCheckpoint = resume::save,
                             onProgress = { onProgress(YouTubeDownloadProgress(it.bytesWritten, it.totalBytes)) },
-                            nowEpochMs = { (NSDate().timeIntervalSince1970 * 1000).toLong() })
+                            nowEpochMs = { (NSDate().timeIntervalSince1970 * 1000).toLong() },
+                            gateDeadlineEpochMs = gateDeadlineEpochMs)
                     }
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (failure: Exception) {

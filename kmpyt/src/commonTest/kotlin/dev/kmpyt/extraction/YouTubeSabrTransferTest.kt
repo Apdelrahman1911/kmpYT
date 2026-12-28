@@ -3,9 +3,12 @@ package dev.kmpyt.extraction
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
 import io.ktor.http.headersOf
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.serialization.decodeFromString
@@ -647,6 +650,129 @@ class YouTubeSabrTransferTest {
             assertEquals("SABR_CHECKPOINT_RESOURCE_BINDING_MISSING", failure.code)
             assertEquals(0, requests)
             assertFalse(failure.toString().contains("localhost"))
+        } finally { transfer.close(); client.close() }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun gateDeadlineRetriesSameUrlOnAccessOrRateLimitWithBackoffAndSucceeds() = runTest {
+        val payload = ByteArray(100) { it.toByte() }
+        val output = ByteArray(100)
+        var size = 0L
+        val sink = object : YouTubeSabrTrackSink {
+            override suspend fun size() = size
+            override suspend fun read(offset: Long, count: Int) = output.copyOfRange(offset.toInt(), offset.toInt() + count)
+            override suspend fun write(offset: Long, bytes: ByteArray) { bytes.copyInto(output, offset.toInt()); size = maxOf(size, offset + bytes.size) }
+        }
+        val requestTimes = mutableListOf<Long>()
+        val requestBases = mutableListOf<String>()
+        val client = HttpClient(MockEngine) { engine {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                requestTimes += currentTime
+                requestBases += request.url.toString().substringBefore('?')
+                when (requestTimes.size) {
+                    1 -> respond("", HttpStatusCode.Forbidden)
+                    2 -> respond("", HttpStatusCode.Unauthorized)
+                    3 -> respond("", HttpStatusCode.TooManyRequests)
+                    else -> respond(completePacket(format, payload), headers = headersOf("Content-Type", "application/vnd.yt-ump"))
+                }
+            }
+        } }
+        val transfer = YouTubeSabrTransfer(client, SabrTransferLimits(retryDelayMs = 500, maxBackoffMs = 30_000, maxRetries = 0))
+        try {
+            val result = transfer.download(source, YouTubeSabrSelection(video = format), clientInfo,
+                mapOf(format to 100L), mapOf(TrackRole.VIDEO to sink), {},
+                nowEpochMs = { 10_000L + currentTime }, gateDeadlineEpochMs = 15_000L)
+            assertEquals(4, requestTimes.size)
+            assertEquals(listOf(0L, 500L, 1_500L, 3_500L), requestTimes)
+            assertTrue(requestBases.all { it == source.endpoint })
+            assertContentEquals(payload, output)
+            assertEquals(100L, result.outputBytesByRole.getValue(TrackRole.VIDEO))
+        } finally { transfer.close(); client.close() }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun gateDeadlineFailsAfterDeadlineAndNullDeadlineStaysSingleAttempt() = runTest {
+        val requestTimes = mutableListOf<Long>()
+        val client = HttpClient(MockEngine) { engine {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler {
+                requestTimes += currentTime
+                respond("", HttpStatusCode.Forbidden)
+            }
+        } }
+        val transfer = YouTubeSabrTransfer(client, SabrTransferLimits(retryDelayMs = 500, maxBackoffMs = 30_000))
+        try {
+            val afterDeadline = assertFailsWith<SabrTransferException> {
+                transfer.download(source, YouTubeSabrSelection(video = format), clientInfo,
+                    mapOf(format to 100L), mapOf(TrackRole.VIDEO to Sink()), {},
+                    nowEpochMs = { 10_000L + currentTime }, gateDeadlineEpochMs = 15_000L)
+            }
+            assertEquals("SABR_HTTP_ACCESS_OR_RATE_LIMIT", afterDeadline.code)
+            assertEquals(403, afterDeadline.httpStatus)
+            assertEquals(listOf(0L, 500L, 1_500L, 3_500L, 5_000L), requestTimes)
+
+            requestTimes.clear()
+            val noDeadline = assertFailsWith<SabrTransferException> {
+                transfer.download(source, YouTubeSabrSelection(video = format), clientInfo,
+                    mapOf(format to 100L), mapOf(TrackRole.VIDEO to Sink()), {},
+                    nowEpochMs = { 10_000L + currentTime }, gateDeadlineEpochMs = null)
+            }
+            assertEquals("SABR_HTTP_ACCESS_OR_RATE_LIMIT", noDeadline.code)
+            assertEquals(403, noDeadline.httpStatus)
+            assertEquals(1, requestTimes.size)
+        } finally { transfer.close(); client.close() }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun gateRetryBudgetCapsRetriesAt15SecondsWhenDeadlineIsFartherOut() = runTest {
+        val requestTimes = mutableListOf<Long>()
+        val client = HttpClient(MockEngine) { engine {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler {
+                requestTimes += currentTime
+                respond("", HttpStatusCode.Forbidden)
+            }
+        } }
+        val transfer = YouTubeSabrTransfer(client, SabrTransferLimits(retryDelayMs = 500, maxBackoffMs = 30_000))
+        try {
+            val failure = assertFailsWith<SabrTransferException> {
+                transfer.download(source, YouTubeSabrSelection(video = format), clientInfo,
+                    mapOf(format to 100L), mapOf(TrackRole.VIDEO to Sink()), {},
+                    nowEpochMs = { 10_000L + currentTime }, gateDeadlineEpochMs = 310_000L)
+            }
+            assertEquals("SABR_HTTP_ACCESS_OR_RATE_LIMIT", failure.code)
+            assertEquals(403, failure.httpStatus)
+            assertEquals(listOf(0L, 500L, 1_500L, 3_500L, 7_500L, 15_000L), requestTimes)
+        } finally { transfer.close(); client.close() }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun gateRetryOn429HonorsRetryAfterAndNeverWaitsPastBudget() = runTest {
+        val requestTimes = mutableListOf<Long>()
+        val client = HttpClient(MockEngine) { engine {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler {
+                requestTimes += currentTime
+                when (requestTimes.size) {
+                    1 -> respond("", HttpStatusCode.TooManyRequests, headersOf("Retry-After", "3"))
+                    2 -> respond("", HttpStatusCode.TooManyRequests, headersOf("Retry-After", "1"))
+                    3 -> respond("", HttpStatusCode.TooManyRequests, headersOf("Retry-After", "1"))
+                    4 -> respond("", HttpStatusCode.TooManyRequests, headersOf("Retry-After", "60"))
+                    else -> respond("", HttpStatusCode.TooManyRequests, headersOf("Retry-After", "5"))
+                }
+            }
+        } }
+        val transfer = YouTubeSabrTransfer(client, SabrTransferLimits(retryDelayMs = 500, maxBackoffMs = 30_000))
+        try {
+            val failure = assertFailsWith<SabrTransferException> {
+                transfer.download(source, YouTubeSabrSelection(video = format), clientInfo,
+                    mapOf(format to 100L), mapOf(TrackRole.VIDEO to Sink()), {},
+                    nowEpochMs = { 10_000L + currentTime }, gateDeadlineEpochMs = 310_000L)
+            }
+            assertEquals("SABR_HTTP_ACCESS_OR_RATE_LIMIT", failure.code)
+            assertEquals(429, failure.httpStatus)
+            assertEquals(listOf(0L, 3_000L, 4_000L, 6_000L, 15_000L), requestTimes)
         } finally { transfer.close(); client.close() }
     }
 }

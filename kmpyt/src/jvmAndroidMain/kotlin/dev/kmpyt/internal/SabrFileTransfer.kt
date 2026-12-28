@@ -104,7 +104,7 @@ internal class SabrFileTransfer(
                         requireCurrent()
                         plan = plan.withSabrDiagnostic(response)
                         checkpoint?.let { persistCurrent(plan, states(it), speed) }
-                    })
+                    }, gateDeadlineEpochMs = plan.primary.availableAtEpochMs)
                 requireCurrent()
                 plan = plan.copy(sabrCheckpoint = result.checkpoint)
                 persistCurrent(plan, result.checkpoint.partStates(plan, complete = true), 0)

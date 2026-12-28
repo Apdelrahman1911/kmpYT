@@ -43,7 +43,9 @@ private class IosSabrPlaybackAdapter(private val http: HttpClient, private val c
             return withContext(Dispatchers.Default) {
                 val progressive = request.plan.primary.transport == TransportKind.PROGRESSIVE
                 if (progressive) request.requireStaticProgressive() else request.requireStaticSabr()
-                SourceAvailability.await(request.plan)
+                val gateDeadlineEpochMs = listOfNotNull(request.plan.primary.availableAtEpochMs, request.plan.audio?.availableAtEpochMs).also { deadlines ->
+                    require(deadlines.all { it >= 0 }) { "Invalid source availability timestamp." }
+                }.maxOrNull()
                 val tracks = listOfNotNull(request.plan.primary, request.plan.audio)
                 var total = 0L
                 for (track in tracks) {
@@ -80,7 +82,8 @@ private class IosSabrPlaybackAdapter(private val http: HttpClient, private val c
                         if (progressive) ProgressiveRangePlaybackBytes(http, request, authorization)
                         else SabrPlaybackBytes(YouTubeSabrStreamingSession(http, request, cacheMap, scope, authorization,
                             SabrStreamingLimits(limits.maxCacheBytes, limits.chunkBytes, limits.waitTimeoutMs),
-                            nowEpochMs = { (NSDate().timeIntervalSince1970 * 1000).toLong() }))
+                            nowEpochMs = { (NSDate().timeIntervalSince1970 * 1000).toLong() },
+                            gateDeadlineEpochMs = gateDeadlineEpochMs))
                     }
                     resource = created
                     created.start()

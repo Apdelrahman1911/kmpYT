@@ -227,10 +227,10 @@ internal class SectionedProgressiveTransfer(
     private fun verify(c: HttpURLConnection, start: Long, end: Long, total: Long, validator: String?) {
         val status = c.responseCode
         try {
-            if (status in listOf(401, 403, 410)) throw ExpiredResourceException()
+            if (status in listOf(401, 403, 410)) throw ExpiredResourceException(status)
             if (DownloadProtocol.isRetryableStatus(status)) {
                 throw RetryableDownloadException("Server returned HTTP $status.",
-                    DownloadProtocol.retryAfterSeconds(c.getHeaderField("Retry-After")))
+                    DownloadProtocol.retryAfterSeconds(c.getHeaderField("Retry-After")), status)
             }
             if (status == 200) throw SectionRangeUnsupportedException(0, null, null)
             if (status != 206) throw PermanentDownloadException("Server returned HTTP $status for a media section.")

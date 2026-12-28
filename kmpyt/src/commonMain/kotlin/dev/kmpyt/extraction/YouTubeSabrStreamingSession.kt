@@ -142,7 +142,8 @@ class YouTubeSabrStreamingSession(client: HttpClient, val request: SourcePlaybac
     val limits: SabrStreamingLimits = SabrStreamingLimits(),
     transferLimits: SabrTransferLimits = SabrTransferLimits(maxOutputBytes = limits.maxBytes),
     private val nowEpochMs: () -> Long = { 0 },
-    private val integrityAccess: YouTubeSabrIntegrityAccess? = null) {
+    private val integrityAccess: YouTubeSabrIntegrityAccess? = null,
+    private val gateDeadlineEpochMs: Long? = null) {
     private val source: YouTubeSabrSource
     private val selection: YouTubeSabrSelection
     private val clientInfo: SabrClientInfo
@@ -206,7 +207,7 @@ class YouTubeSabrStreamingSession(client: HttpClient, val request: SourcePlaybac
                         // and rejected framing, without exposing opaque source/context bytes.
                         update { current -> if (current.status == SabrStreamingStatus.CLOSED) current else current.copy(
                             responseDiagnostics = (current.responseDiagnostics + receipt).takeLast(responseDiagnosticLimit)) }
-                    }, nowEpochMs = nowEpochMs, integrityAccess = integrityAccess)
+                    }, nowEpochMs = nowEpochMs, integrityAccess = integrityAccess, gateDeadlineEpochMs = gateDeadlineEpochMs)
                 update { current -> if (current.status == SabrStreamingStatus.CLOSED) current else current.copy(status = SabrStreamingStatus.COMPLETE) }
             } catch (cancelled: CancellationException) {
                 update { it.copy(status = SabrStreamingStatus.CLOSED, errorCode = "SABR_PLAYBACK_CLOSED") }; throw cancelled
