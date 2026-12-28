@@ -118,7 +118,7 @@ class DesktopYouTubeJavaScriptRuntime internal constructor(private val helperSou
                 if (line.length > 100_000) { broken = true; throw YouTubeJavaScriptFailure("OFFLINE_HELPER_RESPONSE_LIMIT") }
                 val result = Json.parseToJsonElement(line).jsonObject
                 if (result["ok"]?.jsonPrimitive?.booleanOrNull != true) {
-                    val code = result["error"]?.jsonPrimitive?.content?.takeIf { it.length <= 128 && Regex("[A-Za-z0-9_$:-]+").matches(it) }
+                    val code = result["error"]?.jsonPrimitive?.content?.takeIf { it.length <= 128 && ERROR_CODE_PATTERN.matches(it) }
                     throw YouTubeJavaScriptFailure(code ?: "OFFLINE_RUNTIME_FAILURE")
                 }
                 return result
@@ -183,5 +183,9 @@ class DesktopYouTubeJavaScriptRuntime internal constructor(private val helperSou
             val deadline = System.nanoTime() + milliseconds * 1_000_000
             while (handles.any { it.isAlive } && System.nanoTime() < deadline) Thread.sleep(20)
         }
+    }
+
+    private companion object {
+        val ERROR_CODE_PATTERN = Regex("[A-Za-z0-9_$:-]+")
     }
 }

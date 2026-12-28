@@ -14,16 +14,17 @@ object YouTubeObservedWebClient {
         if (page.length > YouTubeProvider.MAX_PAGE_BODY) return null
         val source = runCatching { Url(context.responseUrl) }.getOrNull() ?: return null
         if (source.protocol.name != "https" || source.port != 443 ||
-            source.host.lowercase().trimEnd('.') !in setOf("www.youtube.com", "youtube.com", "m.youtube.com") ||
+            source.host.lowercase().trimEnd('.') !in YOUTUBE_HOSTS ||
             source.encodedPath != "/watch" || !source.user.isNullOrBlank() || !source.password.isNullOrBlank()) return null
-        val configs = Regex("ytcfg\\.set\\s*\\(\\s*\\{").findAll(page).take(16).mapNotNull { match ->
-            val start = page.indexOf('{', match.range.first)
+        return YTCFG_SET.findAll(page).take(16).firstNotNullOfOrNull { match ->
             // Current pages put large unrelated experiment/UI settings in this same
             // declaration. Bound the whole JSON, then copy only tiny client fields.
-            val json = EmbeddedData.balanced(page, start)?.takeIf { it.length <= EmbeddedData.MAX_BODY } ?: return@mapNotNull null
-            runCatching { Json.parseToJsonElement(json) as? JsonObject }.getOrNull()
-        }.toList()
-        return configs.firstNotNullOfOrNull { config -> fromConfig(config, source.host) }
+            val json = EmbeddedData.balanced(page, match.range.last)?.takeIf { it.length <= EmbeddedData.MAX_BODY }
+                ?: return@firstNotNullOfOrNull null
+            val config = runCatching { Json.parseToJsonElement(json) as? JsonObject }.getOrNull()
+                ?: return@firstNotNullOfOrNull null
+            fromConfig(config, source.host)
+        }
     }
 
     private fun fromConfig(config: JsonObject, sourceHost: String): YouTubeClientContract? {
@@ -51,6 +52,8 @@ object YouTubeObservedWebClient {
             provenance = YouTubeClientProvenance.RESPONSE_DECLARED_BROWSER)
     }
 
+    private val YTCFG_SET = Regex("ytcfg\\.set\\s*\\(\\s*\\{")
+    private val YOUTUBE_HOSTS = setOf("www.youtube.com", "youtube.com", "m.youtube.com")
     private val PUBLIC_CLIENT_FIELDS = setOf("clientName", "clientVersion", "hl", "gl", "userAgent", "platform",
         "osName", "osVersion", "browserName", "browserVersion", "visitorData")
 }

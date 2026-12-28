@@ -365,7 +365,7 @@ class YouTubeClient(
         require(plan.credentialRef == null) { "The public client does not attach account credentials." }
         YouTubeFormatCapabilities.downloadProblem(plan.primary, plan.audio, platformName)?.let { throw IllegalArgumentException(it) }
         listOfNotNull(plan.primary, plan.audio).forEach {
-            require(it.transport !in setOf(TransportKind.HLS, TransportKind.DASH) || it.segments.isNotEmpty()) {
+            require((it.transport != TransportKind.HLS && it.transport != TransportKind.DASH) || it.segments.isNotEmpty()) {
                 "Resolve the selected media playlist before downloading."
             }
         }
@@ -375,8 +375,8 @@ class YouTubeClient(
 
     private suspend fun resolve(original: Representation, source: String, mediaId: String): Representation {
         require(original.selectable) { original.unavailableReason ?: "This format is unavailable." }
-        if (original.transport in setOf(TransportKind.PROGRESSIVE, TransportKind.SABR) || original.segments.isNotEmpty()) return original
-        require(original.transport in setOf(TransportKind.HLS, TransportKind.DASH)) { "This transport cannot be downloaded." }
+        if (original.transport == TransportKind.PROGRESSIVE || original.transport == TransportKind.SABR || original.segments.isNotEmpty()) return original
+        require(original.transport == TransportKind.HLS || original.transport == TransportKind.DASH) { "This transport cannot be downloaded." }
         var current = original
         val visited = mutableSetOf<String>()
         repeat(3) {
@@ -426,7 +426,7 @@ class YouTubeClient(
         catalogueIds: Set<String>? = null): ExtractionReport {
         val media = requireMedia(report, mediaId)
         val catalogues = media.representations.filter { it.selectable && it.manifestUrl == null &&
-            it.transport in setOf(TransportKind.HLS, TransportKind.DASH) && it.segments.isEmpty() &&
+            (it.transport == TransportKind.HLS || it.transport == TransportKind.DASH) && it.segments.isEmpty() &&
             (catalogueIds == null || it.id in catalogueIds) }
         if (catalogues.isEmpty()) return report
         require(catalogues.size <= 8) { "The report exceeds the manifest catalogue request limit." }
@@ -452,7 +452,8 @@ class YouTubeClient(
             }
         }
         val expanded = media.representations.flatMap { replacements[it.id] ?: listOf(it) }
-        require(expanded.size <= 1024 && expanded.map { it.id }.distinct().size == expanded.size) {
+        val seen = HashSet<String>(minOf(expanded.size, 1024))
+        require(expanded.size <= 1024 && expanded.all { seen.add(it.id) }) {
             "The expanded catalogue has excessive or ambiguous format identities."
         }
         return report.copy(media = report.media.map { if (it.id == mediaId) it.copy(representations = expanded) else it },

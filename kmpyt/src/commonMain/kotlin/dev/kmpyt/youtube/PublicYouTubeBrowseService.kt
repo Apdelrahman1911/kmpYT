@@ -40,7 +40,7 @@ class PublicYouTubeBrowseService(private val transport: ResearchTransport) : You
         return assemble(source, pageTitle(data) ?: title, parsed, context).copy(
             query = query,
             channelId = data.obj("metadata")?.obj("channelMetadataRenderer")?.text("externalId")
-                ?.takeIf { Regex("UC[A-Za-z0-9_-]{22}").matches(it) })
+                ?.takeIf(EXTERNAL_CHANNEL_ID::matches))
     }
 
     override suspend fun more(page: YouTubeBrowsePage): YouTubeBrowsePage {
@@ -147,13 +147,11 @@ class PublicYouTubeBrowseService(private val transport: ResearchTransport) : You
 
     private fun initialData(body: String): JsonObject? {
         if (body.trimStart().startsWith('{')) return parseObject(body)
-        val assignment = Regex("(?:\\b(?:var\\s+)?ytInitialData|window\\s*\\[\\s*[\"']ytInitialData[\"']\\s*]|window\\.ytInitialData)\\s*=\\s*\\{")
-        assignment.findAll(body).take(4).forEach { match ->
+        INITIAL_DATA_ASSIGNMENT.findAll(body).take(4).forEach { match ->
             val start = body.indexOf('{', match.range.first)
             EmbeddedData.balanced(body, start)?.let(::parseObject)?.let { return it }
         }
-        Regex("<script\\b[^>]*\\bid\\s*=\\s*[\"']ytInitialData[\"'][^>]*>([\\s\\S]*?)</script\\s*>", RegexOption.IGNORE_CASE)
-            .findAll(body).take(4).forEach { parseObject(it.groupValues[1])?.let { data -> return data } }
+        INITIAL_DATA_SCRIPT.findAll(body).take(4).forEach { parseObject(it.groupValues[1])?.let { data -> return data } }
         return null
     }
 
@@ -282,7 +280,7 @@ class PublicYouTubeBrowseService(private val transport: ResearchTransport) : You
             ?: metadata?.get("title") ?: overlay?.get("primaryText"))
         val title = titleText.value
         val unavailable = value["isPlayable"] == JsonPrimitive(false) || value["unplayableText"] != null ||
-            title?.trim()?.lowercase() in setOf("[private video]", "[deleted video]", "private video", "deleted video")
+            title?.trim()?.lowercase() in UNAVAILABLE_TITLES
         val nav = value.obj("navigationEndpoint") ?: value.obj("endpoint") ?: value.obj("onTap")?.obj("innertubeCommand")
             ?: value.obj("rendererContext")?.obj("commandContext")?.obj("onTap")?.obj("innertubeCommand")
         val contentType = value.text("contentType").orEmpty()
@@ -402,9 +400,11 @@ class PublicYouTubeBrowseService(private val transport: ResearchTransport) : You
                     node.text("url")?.let { raw ->
                         val expanded = if (raw.startsWith("//")) "https:$raw" else raw
                         val u = runCatching { Url(expanded) }.getOrNull()
-                        if (u != null && u.protocol.name == "https" && u.port == 443 && u.user.isNullOrEmpty() && u.password.isNullOrEmpty() &&
-                            IMAGE_HOSTS.any { u.host.lowercase() == it || u.host.lowercase().endsWith(".$it") }) {
-                            candidates += (node.number("width")?.coerceIn(0, 10000) ?: 0) to expanded
+                        if (u != null && u.protocol.name == "https" && u.port == 443 && u.user.isNullOrEmpty() && u.password.isNullOrEmpty()) {
+                            val host = u.host.lowercase()
+                            if (IMAGE_HOSTS.any { host == it || host.endsWith(".$it") }) {
+                                candidates += (node.number("width")?.coerceIn(0, 10000) ?: 0) to expanded
+                            }
                         }
                     }
                     node.values.forEach { visit(it, depth + 1) }
@@ -428,7 +428,7 @@ class PublicYouTubeBrowseService(private val transport: ResearchTransport) : You
     private fun declaredContext(body: String, source: String, endpoint: String?): YouTubeBrowseContinuation? {
         val actualEndpoint = endpoint?.let { runCatching { continuationEndpoint(it, source) }.getOrNull() } ?: return null
         val configs = linkedMapOf<String, JsonElement>()
-        Regex("ytcfg\\.set\\s*\\(\\s*\\{").findAll(body).take(16).forEach { match ->
+        YTCFG_SET.findAll(body).take(16).forEach { match ->
             val start = body.indexOf('{', match.range.first)
             val config = EmbeddedData.balanced(body, start)?.takeIf { it.length <= EmbeddedData.MAX_BODY }?.let(::parseObject)
             config?.forEach { (key, value) -> if (key in CONFIG_FIELDS) configs[key] = value }
@@ -494,6 +494,11 @@ class PublicYouTubeBrowseService(private val transport: ResearchTransport) : You
         private val VIDEO_ID = Regex("[A-Za-z0-9_-]{11}")
         private val PLAYLIST_ID = Regex("[A-Za-z0-9_-]{2,200}")
         private val CHANNEL_ID = Regex("UC[A-Za-z0-9_-]{10,64}")
+        private val EXTERNAL_CHANNEL_ID = Regex("UC[A-Za-z0-9_-]{22}")
+        private val INITIAL_DATA_ASSIGNMENT = Regex("(?:\\b(?:var\\s+)?ytInitialData|window\\s*\\[\\s*[\"']ytInitialData[\"']\\s*]|window\\.ytInitialData)\\s*=\\s*\\{")
+        private val INITIAL_DATA_SCRIPT = Regex("<script\\b[^>]*\\bid\\s*=\\s*[\"']ytInitialData[\"'][^>]*>([\\s\\S]*?)</script\\s*>", RegexOption.IGNORE_CASE)
+        private val YTCFG_SET = Regex("ytcfg\\.set\\s*\\(\\s*\\{")
+        private val UNAVAILABLE_TITLES = setOf("[private video]", "[deleted video]", "private video", "deleted video")
         private val PUBLIC_HOSTS = setOf("www.youtube.com", "youtube.com", "m.youtube.com")
         private val IMAGE_HOSTS = setOf("ytimg.com", "ggpht.com", "googleusercontent.com", "youtube.com")
         private val CHANNEL_RENDERERS = setOf("channelRenderer", "gridChannelRenderer")

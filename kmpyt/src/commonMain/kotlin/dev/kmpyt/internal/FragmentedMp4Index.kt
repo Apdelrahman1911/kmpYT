@@ -105,7 +105,7 @@ internal data class FragmentedMp4Index(val initializationBytes: Long, val segmen
         /** (type, header length, total size); a size beyond the object is malformed. */
         private fun box(bytes: ByteArray, offset: Long, total: Long): Triple<String, Int, Long> {
             val small = u32(bytes, offset)
-            val type = (4..7).map { bytes[(offset + it).toInt()].toInt().toChar() }.joinToString("")
+            val type = CharArray(4) { bytes[(offset + 4 + it).toInt()].toInt().toChar() }.concatToString()
             require(type.all { it in ' '..'~' })
             val (header, size) = when (small) {
                 1L -> 16 to u64(bytes, offset + 8)
@@ -118,7 +118,8 @@ internal data class FragmentedMp4Index(val initializationBytes: Long, val segmen
 
         private fun u8(b: ByteArray, at: Long) = b[at.toInt()].toInt() and 0xff
         private fun u16(b: ByteArray, at: Long) = (u8(b, at) shl 8) or u8(b, at + 1)
-        private fun u32(b: ByteArray, at: Long): Long = (0..3).fold(0L) { acc, i -> (acc shl 8) or u8(b, at + i).toLong() }
+        private fun u32(b: ByteArray, at: Long): Long = (u8(b, at).toLong() shl 24) or
+            (u8(b, at + 1).toLong() shl 16) or (u8(b, at + 2).toLong() shl 8) or u8(b, at + 3).toLong()
         private fun u64(b: ByteArray, at: Long): Long = (u32(b, at) shl 32) or u32(b, at + 4)
 
         private fun seconds(value: Double): String {

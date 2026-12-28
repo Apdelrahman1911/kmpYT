@@ -4,6 +4,10 @@ import io.ktor.http.Url
 
 /** Transport syntax validation; resource authorization remains tied to its inspected source. */
 object UrlPolicy {
+    private val LOOPBACK_HOSTS = setOf(
+        "127.0.0.1", "localhost", "::1", "[::1]", "0:0:0:0:0:0:0:1", "[0:0:0:0:0:0:0:1]",
+    )
+
     fun validate(input: String, allowLocalHttp: Boolean = false): String? = validateInspection(input, allowLocalHttp)
     fun validateInspection(input: String, allowLocalHttp: Boolean = false): String? {
         if (input.isBlank()) return "Enter a media URL."
@@ -18,9 +22,7 @@ object UrlPolicy {
         return null
     }
 
-    internal fun isLoopbackHost(host: String): Boolean = host.lowercase() in setOf(
-        "127.0.0.1", "localhost", "::1", "[::1]", "0:0:0:0:0:0:0:1", "[0:0:0:0:0:0:0:1]",
-    )
+    internal fun isLoopbackHost(host: String): Boolean = host.lowercase() in LOOPBACK_HOSTS
 }
 
 enum class MediaKind { VIDEO, AUDIO }

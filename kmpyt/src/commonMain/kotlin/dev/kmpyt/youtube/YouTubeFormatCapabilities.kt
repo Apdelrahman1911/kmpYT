@@ -11,6 +11,9 @@ import dev.kmpyt.extraction.AudioTrackProvenance
 object YouTubeFormatCapabilities {
     /** Largest representable byte count; no application policy cap is applied to whole media. */
     const val MAX_TRANSFER_BYTES: Long = Long.MAX_VALUE
+    private val CODECS_PATTERN = Regex("codecs\\s*=\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE)
+    private val ANDROID_MP4_CODECS = setOf("h264", "h265", "hevc", "aac", "samr", "sawb", "s263")
+    private val IOS_MP4_CODECS = setOf("h264", "h265", "hevc", "aac")
 
     /** Source/identity checks shared by playback and saving; they do not imply MP4 mux support. */
     fun pairingProblem(primary: Representation, audio: Representation?): String? {
@@ -70,7 +73,12 @@ object YouTubeFormatCapabilities {
             val declared = track.sizeBytes
             if (declared != null && declared <= 0) return "The source reports an invalid media size."
             var ranges = 0L
-            for (resource in listOfNotNull(track.initialization) + track.segments) {
+            track.initialization?.rangeLength?.let { bytes ->
+                if (bytes <= 0) return "The source reports an invalid media range."
+                if (bytes > maximumBytes) return sizeProblem(maximumBytes)
+                ranges = bytes
+            }
+            for (resource in track.segments) {
                 val bytes = resource.rangeLength ?: continue
                 if (bytes <= 0) return "The source reports an invalid media range."
                 if (bytes > maximumBytes - ranges) return sizeProblem(maximumBytes)
@@ -89,16 +97,15 @@ object YouTubeFormatCapabilities {
 
     private fun isAndroid(platformName: String) = platformName.contains("android", ignoreCase = true)
     private fun codecs(track: Representation): List<String> {
-        val declared = track.codecs ?: Regex("codecs\\s*=\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE)
-            .find(track.mimeType)?.groupValues?.get(1)
+        val declared = track.codecs ?: CODECS_PATTERN.find(track.mimeType)?.groupValues?.get(1)
         return declared.orEmpty().split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
     }
     private fun androidMp4Codec(codec: String) = codec.startsWith("avc1") || codec.startsWith("avc3") ||
         codec.startsWith("hvc1") || codec.startsWith("hev1") || codec.startsWith("mp4a") ||
-        codec.startsWith("mp4v") || codec in setOf("h264", "h265", "hevc", "aac", "samr", "sawb", "s263")
+        codec.startsWith("mp4v") || codec in ANDROID_MP4_CODECS
     private fun iosMp4Codec(codec: String) = codec.startsWith("avc1") || codec.startsWith("avc3") ||
         codec.startsWith("hvc1") || codec.startsWith("hev1") || codec.startsWith("mp4a") ||
-        codec in setOf("h264", "h265", "hevc", "aac")
+        codec in IOS_MP4_CODECS
 }
 
 /** IDs always reference the inspected catalogue; this selector never creates a quality or resource. */

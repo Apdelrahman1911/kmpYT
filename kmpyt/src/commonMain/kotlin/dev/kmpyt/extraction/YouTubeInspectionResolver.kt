@@ -197,7 +197,7 @@ internal data class YouTubePublicMetadata(val title: String? = null, val thumbna
         fun fromHtml(body: String, canonical: String): YouTubePublicMetadata? {
             if (body.length > YouTubeProvider.MAX_PAGE_BODY) return null
             val fields = mutableMapOf<String, String>()
-            EmbeddedData.findAllAt(Regex("<(?:meta|link)\\b[^>]{0,16000}>", RegexOption.IGNORE_CASE), body, listOf("<meta", "<link")) { it + 16_010 }.take(512).forEach { match ->
+            EmbeddedData.findAllAt(META_OR_LINK_TAG, body, listOf("<meta", "<link")) { it + 16_010 }.take(512).forEach { match ->
                 val values = attributes(match.value)
                 val key = values["property"] ?: values["name"] ?: values["itemprop"] ?: values["rel"]
                 val value = values["content"] ?: values["href"]
@@ -226,7 +226,7 @@ internal data class YouTubePublicMetadata(val title: String? = null, val thumbna
             return YouTubePublicMetadata(title?.takeIf { it.isNotBlank() }, thumbnail, duration, author?.takeIf { it.isNotBlank() })
         }
 
-        private fun attributes(tag: String): Map<String, String> = Regex("([A-Za-z_:][A-Za-z0-9_:.\\-]*)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))")
+        private fun attributes(tag: String): Map<String, String> = HTML_ATTRIBUTE
             .findAll(tag).associate { match ->
                 match.groupValues[1].lowercase() to (match.groups[2]?.value ?: match.groups[3]?.value ?: match.groupValues[4])
             }
@@ -240,23 +240,31 @@ internal data class YouTubePublicMetadata(val title: String? = null, val thumbna
         }
 
         private fun parseDuration(value: String?): Long? {
-            val match = value?.let { Regex("P(?:(\\d+(?:\\.\\d+)?)D)?(?:T(?:(\\d+(?:\\.\\d+)?)H)?(?:(\\d+(?:\\.\\d+)?)M)?(?:(\\d+(?:\\.\\d+)?)S)?)?").matchEntire(it) } ?: return null
+            val match = value?.let(ISO_DURATION::matchEntire) ?: return null
             if (match.groupValues.drop(1).all { it.isEmpty() }) return null
             val seconds = listOf(86400.0, 3600.0, 60.0, 1.0).mapIndexed { index, factor -> (match.groupValues[index + 1].toDoubleOrNull() ?: 0.0) * factor }.sum()
             return seconds.takeIf { it.isFinite() && it >= 0 && it <= Long.MAX_VALUE / 1000.0 }?.let { (it * 1000).toLong() }
         }
 
-        private fun decodeEntities(value: String): String = Regex("&(?:#([0-9]+)|#x([0-9A-Fa-f]+)|(amp|quot|apos|lt|gt|nbsp));").replace(value) { match ->
-            val code = match.groups[1]?.value?.toIntOrNull() ?: match.groups[2]?.value?.toIntOrNull(16)
-            if (code != null && code in 1..0x10ffff && code !in 0xd800..0xdfff) {
-                if (code <= 0xffff) code.toChar().toString() else {
-                    val offset = code - 0x10000
-                    "${(0xd800 + (offset shr 10)).toChar()}${(0xdc00 + (offset and 1023)).toChar()}"
+        private fun decodeEntities(value: String): String {
+            if ('&' !in value) return value
+            return HTML_ENTITY.replace(value) { match ->
+                val code = match.groups[1]?.value?.toIntOrNull() ?: match.groups[2]?.value?.toIntOrNull(16)
+                if (code != null && code in 1..0x10ffff && code !in 0xd800..0xdfff) {
+                    if (code <= 0xffff) code.toChar().toString() else {
+                        val offset = code - 0x10000
+                        "${(0xd800 + (offset shr 10)).toChar()}${(0xdc00 + (offset and 1023)).toChar()}"
+                    }
+                } else when (match.groups[3]?.value) {
+                    "amp" -> "&"; "quot" -> "\""; "apos" -> "'"; "lt" -> "<"; "gt" -> ">"; "nbsp" -> " "
+                    else -> match.value
                 }
-            } else when (match.groups[3]?.value) {
-                "amp" -> "&"; "quot" -> "\""; "apos" -> "'"; "lt" -> "<"; "gt" -> ">"; "nbsp" -> " "
-                else -> match.value
             }
         }
+
+        private val META_OR_LINK_TAG = Regex("<(?:meta|link)\\b[^>]{0,16000}>", RegexOption.IGNORE_CASE)
+        private val HTML_ATTRIBUTE = Regex("([A-Za-z_:][A-Za-z0-9_:.\\-]*)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))")
+        private val ISO_DURATION = Regex("P(?:(\\d+(?:\\.\\d+)?)D)?(?:T(?:(\\d+(?:\\.\\d+)?)H)?(?:(\\d+(?:\\.\\d+)?)M)?(?:(\\d+(?:\\.\\d+)?)S)?)?")
+        private val HTML_ENTITY = Regex("&(?:#([0-9]+)|#x([0-9A-Fa-f]+)|(amp|quot|apos|lt|gt|nbsp));")
     }
 }

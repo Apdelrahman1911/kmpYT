@@ -40,14 +40,13 @@ class YouTubePlayerProgramLoader(
 
     fun discover(context: ExtractionContext, pageBody: String): String? {
         if (pageBody.length > YouTubeProvider.MAX_PAGE_BODY) return null
-        val candidates = buildList {
-            JSON_REFERENCE.findAll(pageBody).take(16).forEach { match ->
-                val decoded = runCatching { (Json.parseToJsonElement(match.groupValues[1]) as? JsonPrimitive)?.content }.getOrNull()
-                if (decoded != null) add(decoded)
-            }
-            SCRIPT_REFERENCE.findAll(pageBody).take(32).forEach { add(it.groupValues[2]) }
+        return JSON_REFERENCE.findAll(pageBody).take(16).firstNotNullOfOrNull { match ->
+            val decoded = runCatching { (Json.parseToJsonElement(match.groupValues[1]) as? JsonPrimitive)?.content }.getOrNull()
+                ?: return@firstNotNullOfOrNull null
+            permittedReference(context.responseUrl, decoded)
+        } ?: SCRIPT_REFERENCE.findAll(pageBody).take(32).firstNotNullOfOrNull { match ->
+            permittedReference(context.responseUrl, match.groupValues[2])
         }
-        return candidates.firstNotNullOfOrNull { candidate -> permittedReference(context.responseUrl, candidate) }
     }
 
     suspend fun load(context: ExtractionContext, pageBody: String,

@@ -19,13 +19,18 @@ class YouTubePlaybackEndpoint(
     val hlsPlaylistUrl: String? = null,
 ) {
     init {
-        val match = Regex("http://127\\.0\\.0\\.1:([0-9]{1,5})/([0-9a-f]{64})/(audio|video)").matchEntire(url)
+        val match = ENDPOINT_URL.matchEntire(url)
         require(match != null && match.groupValues[1].toInt() in 1..65_535)
-        require(role in setOf(TrackRole.AUDIO, TrackRole.VIDEO) && match.groupValues[3] == role.name.lowercase())
-        require(lengthBytes > 0 && Regex("(?:audio|video)/[a-z0-9.+-]+").matches(mimeType))
+        require((role == TrackRole.AUDIO || role == TrackRole.VIDEO) && match.groupValues[3] == role.name.lowercase())
+        require(lengthBytes > 0 && MIME_TYPE.matches(mimeType))
         require(hlsPlaylistUrl == null || hlsPlaylistUrl == "$url.m3u8")
     }
     override fun toString() = "YouTubePlaybackEndpoint(role=$role, url=<redacted>)"
+
+    private companion object {
+        val ENDPOINT_URL = Regex("http://127\\.0\\.0\\.1:([0-9]{1,5})/([0-9a-f]{64})/(audio|video)")
+        val MIME_TYPE = Regex("(?:audio|video)/[a-z0-9.+-]+")
+    }
 }
 
 /**

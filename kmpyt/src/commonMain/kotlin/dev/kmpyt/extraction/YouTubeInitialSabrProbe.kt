@@ -121,8 +121,9 @@ class YouTubeInitialSabrProbe(client: HttpClient, private val authorization: You
             }
         }
         if (formats.isEmpty()) return unavailable("SABR_FORMAT_IDS_UNAVAILABLE", "No usable source audio/video FormatIds were declared; no itags were invented.")
-        val expiry = runCatching { Url(endpoint).parameters["expire"]?.toLongOrNull()?.takeIf { it in 0..Long.MAX_VALUE / 1000 }?.times(1000) }.getOrNull()
-        if (Url(endpoint).parameters["n"] != null) diagnostics += diagnostic("SABR_ENDPOINT_N_UNRESOLVED", "The source endpoint contains n. It is preserved exactly; this probe neither guesses a transform nor implies media-server acceptance.")
+        val endpointUrl = Url(endpoint)
+        val expiry = endpointUrl.parameters["expire"]?.toLongOrNull()?.takeIf { it in 0..Long.MAX_VALUE / 1000 }?.times(1000)
+        if (endpointUrl.parameters["n"] != null) diagnostics += diagnostic("SABR_ENDPOINT_N_UNRESOLVED", "The source endpoint contains n. It is preserved exactly; this probe neither guesses a transform nor implies media-server acceptance.")
         diagnostics += diagnostic("SABR_SOURCE_DISCOVERED", "Read ${formats.size} actual adaptive FormatIds and ${decoded.size} Ustreamer configuration bytes for the matching video. Context payloads and endpoint query values are hidden.")
         return YouTubeSabrDiscovery(YouTubeSabrSource(expected, endpoint, decoded, formats, expiry), diagnostics)
     }
@@ -273,9 +274,10 @@ class YouTubeInitialSabrProbe(client: HttpClient, private val authorization: You
     private fun permittedEndpoint(responseUrl: String, endpoint: String): Boolean = runCatching {
         require(UrlPolicy.validate(endpoint, allowLocalHttp = true) == null && endpoint.length <= 16_384)
         val sourceHost = Url(responseUrl).host.lowercase().trimEnd('.')
-        val targetHost = Url(endpoint).host.lowercase().trimEnd('.')
+        val targetUrl = Url(endpoint)
+        val targetHost = targetUrl.host.lowercase().trimEnd('.')
         if (sourceHost == "youtube.com" || sourceHost.endsWith(".youtube.com") || sourceHost == "youtubei.googleapis.com")
-            require(Url(endpoint).protocol.name == "https" && (targetHost == "googlevideo.com" || targetHost.endsWith(".googlevideo.com")))
+            require(targetUrl.protocol.name == "https" && (targetHost == "googlevideo.com" || targetHost.endsWith(".googlevideo.com")))
         else require(ResearchAccess.origin(responseUrl) == ResearchAccess.origin(endpoint))
         true
     }.getOrDefault(false)
@@ -283,7 +285,7 @@ class YouTubeInitialSabrProbe(client: HttpClient, private val authorization: You
     private fun validateHeaders(headers: Map<String, String>, clientInfo: SabrClientInfo) {
         require(headers.size <= 12 && headers.keys.map(String::lowercase).distinct().size == headers.size) { "Invalid SABR header count/duplicates" }
         headers.forEach { (name, value) ->
-            require(Regex("[!#$%&'*+.^_`|~0-9A-Za-z-]+").matches(name) && name.lowercase() !in setOf("cookie", "authorization", "set-cookie", "host", "content-length", "transfer-encoding", "connection", "accept", "accept-encoding", "content-type", "range", "if-range")) { "SABR probe does not accept account/framing override headers" }
+            require(HEADER_NAME.matches(name) && name.lowercase() !in FORBIDDEN_HEADERS) { "SABR probe does not accept account/framing override headers" }
             require(value.length <= 2048 && value.none { it.code < 32 || it.code == 127 }) { "Invalid SABR header value" }
             if (name.equals("X-YouTube-Client-Name", true)) require(value == clientInfo.clientName.toString()) { "Client header disagrees with supplied observed client metadata" }
             if (name.equals("X-YouTube-Client-Version", true)) require(value == clientInfo.clientVersion) { "Client header disagrees with supplied observed client metadata" }
@@ -321,4 +323,9 @@ class YouTubeInitialSabrProbe(client: HttpClient, private val authorization: You
     }
 
     private fun diagnostic(code: String, message: String) = ExtractionDiagnostic("youtube-sabr-initial", code, message)
+
+    private companion object {
+        val HEADER_NAME = Regex("[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+        val FORBIDDEN_HEADERS = setOf("cookie", "authorization", "set-cookie", "host", "content-length", "transfer-encoding", "connection", "accept", "accept-encoding", "content-type", "range", "if-range")
+    }
 }

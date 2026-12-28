@@ -10,6 +10,10 @@ object YouTubeIncomingLinks {
     private val links = Regex("https://[^\\s<>\"']+", RegexOption.IGNORE_CASE)
     private val hosts = setOf("youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
         "youtu.be", "youtube-nocookie.com", "www.youtube-nocookie.com")
+    private val videoPaths = setOf("shorts", "embed", "live", "v")
+    private val browseSegments = setOf("channel", "c", "user", "playlist")
+    private val musicOrigin = Regex("https://music\\.youtube\\.com", RegexOption.IGNORE_CASE)
+    private val provider = YouTubeProvider()
 
     fun extract(text: String?): String? {
         if (text == null || text.length !in 1..MAX_SHARED_TEXT) return null
@@ -32,16 +36,16 @@ object YouTubeIncomingLinks {
         val videoShape = when {
             url.host.equals("youtu.be", true) -> parts.size == 1
             parts.firstOrNull() == "watch" -> parts.size == 1 && url.parameters.getAll("v")?.size == 1
-            parts.firstOrNull() in setOf("shorts", "embed", "live", "v") -> parts.size == 2
+            parts.firstOrNull() in videoPaths -> parts.size == 2
             else -> false
         }
-        if (videoShape) YouTubeProvider().normalize(candidate)?.let { return@runCatching it }
+        if (videoShape) provider.normalize(candidate)?.let { return@runCatching it }
         val firstSegment = parts.firstOrNull()?.decodeURLPart()
-        val browseShape = firstSegment?.startsWith('@') == true || firstSegment in setOf("channel", "c", "user", "playlist")
+        val browseShape = firstSegment?.startsWith('@') == true || firstSegment in browseSegments
         if (!browseShape) return@runCatching null
         // YouTube Music shares the same public playlist/video identities; browse via the public web host.
         val browseInput = if (url.host.equals("music.youtube.com", true))
-            candidate.replaceFirst(Regex("https://music\\.youtube\\.com", RegexOption.IGNORE_CASE), "https://www.youtube.com")
+            candidate.replaceFirst(musicOrigin, "https://www.youtube.com")
         else candidate
         PublicYouTubeBrowseService.canonicalBrowseUrl(browseInput)
     }.getOrNull()

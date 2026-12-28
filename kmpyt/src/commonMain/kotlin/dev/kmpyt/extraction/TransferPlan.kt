@@ -43,7 +43,7 @@ object TransferPlanning {
             }
         }
         require(result.size in 1..3000) { "VOD transfer exceeds the segment limit" }
-        require(plan.requestHeaders.keys.none { it.lowercase() in setOf("host", "range", "if-range", "accept-encoding", "cookie", "authorization", "set-cookie") }) {
+        require(plan.requestHeaders.keys.none { it.lowercase() in FORBIDDEN_HEADERS }) {
             "Credentials must use a native session adapter; transport framing headers cannot be overridden"
         }
         return result
@@ -65,6 +65,8 @@ object TransferPlanning {
         val knownRanges = checkedBytes(ranges.filterNotNull())
         return if (ranges.all { it != null }) knownRanges else declared?.takeIf { it >= knownRanges }
     }
+
+    private val FORBIDDEN_HEADERS = setOf("host", "range", "if-range", "accept-encoding", "cookie", "authorization", "set-cookie")
 
     private fun checkedBytes(values: List<Long>): Long = values.fold(0L) { total, value ->
         require(value >= 0 && value <= Long.MAX_VALUE - total) { "Media byte totals exceed the supported range" }
@@ -110,10 +112,17 @@ class TransferCoordinator(private val maximumBytes: Long = Long.MAX_VALUE) {
             sum + bytes
         }
         fun validateAggregate() {
-            states.values.forEach(::validate)
-            aggregate(states.values.map { it.bytes })
-            // Check known lower bounds even if another part still has an unknown total.
-            aggregate(states.values.map { maxOf(it.bytes, it.total ?: 0) })
+            var sum = 0L
+            for (state in states.values) {
+                validate(state)
+                // Check known lower bounds even if another part still has an unknown total.
+                val bytes = maxOf(state.bytes, state.total ?: 0L)
+                require(bytes <= maximumBytes - sum) {
+                    if (maximumBytes == Long.MAX_VALUE) "Aggregate media size exceeds the supported byte-count range"
+                    else "Media transfer exceeds the configured byte budget"
+                }
+                sum += bytes
+            }
         }
         fun totalBytes(): Long? {
             val totals = trackHints.indices.map { track ->

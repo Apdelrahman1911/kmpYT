@@ -22,9 +22,10 @@ object YouTubePublicPlayerClients {
      */
     fun fromObservedWeb(web: YouTubeClientContract, order: List<String>): List<YouTubeClientContract> {
         val clients = fromObservedWeb(web)
-        val rank = order.withIndex().associate { (index, name) -> name to index }
-        return clients.withIndex().sortedWith(compareBy({ rank[it.value.clientContext.text("clientName")] ?: Int.MAX_VALUE }, { it.index }))
-            .map { it.value }
+        if (clients.size <= 1 || order.isEmpty()) return clients
+        val rank = HashMap<String, Int>(order.size)
+        order.forEachIndexed { index, name -> if (name !in rank) rank[name] = index }
+        return clients.sortedBy { rank[it.clientContext.text("clientName")] ?: Int.MAX_VALUE }
     }
 
     fun fromObservedWeb(web: YouTubeClientContract): List<YouTubeClientContract> {

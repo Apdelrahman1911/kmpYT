@@ -38,6 +38,7 @@ class HedgedResearchTransport(
             }
             val first = launch { attempt() }
             withTimeoutOrNull(delayMs) { results.receive() }?.let { return@coroutineScope it.getOrThrow() }
+            results.tryReceive().getOrNull()?.let { return@coroutineScope it.getOrThrow() }
             val second = launch { attempt() }
             var failure: Throwable? = null
             repeat(2) {

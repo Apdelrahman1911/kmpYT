@@ -183,10 +183,10 @@ class YouTubeResponseExtractor(
     }
 
     private fun needsTransforms(result: ProviderResult, body: String): Boolean = result.diagnostics.any {
-        it.code in setOf("SIGNATURE_CIPHER_UNRESOLVED", "THROTTLING_PARAMETER_UNRESOLVED")
+        it.code == "SIGNATURE_CIPHER_UNRESOLVED" || it.code == "THROTTLING_PARAMETER_UNRESOLVED"
     } || result.media.any { media -> media.representations.any { representation ->
-        representation.url?.let { runCatching { Url(it).parameters["n"] != null }.getOrDefault(false) } == true &&
-            representation.unavailableReason?.contains("n", ignoreCase = true) == true
+        representation.unavailableReason?.contains("n", ignoreCase = true) == true &&
+            representation.url?.let { runCatching { Url(it).parameters["n"] != null }.getOrDefault(false) } == true
     } } || sabrNeedsTransforms(body)
 
     /** Long signed endpoints must not recurse through Kotlin/Native's regex matcher. */

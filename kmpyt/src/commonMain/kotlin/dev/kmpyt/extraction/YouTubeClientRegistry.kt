@@ -10,9 +10,9 @@ import dev.kmpyt.UrlPolicy
 class YouTubeClientRegistry(contracts: List<YouTubeClientContract>) {
     val contracts: List<YouTubeClientContract> = contracts.toList()
     init {
-        require(contracts.size <= 3) { "Configure no more than three explicit player-client contracts" }
-        contracts.forEach(::validate)
-        require(contracts.distinctBy { Triple(it.name, it.endpoint, it.clientContext) }.size == contracts.size) {
+        require(this.contracts.size <= 3) { "Configure no more than three explicit player-client contracts" }
+        this.contracts.forEach(::validate)
+        require(this.contracts.distinctBy { Triple(it.name, it.endpoint, it.clientContext) }.size == this.contracts.size) {
             "Duplicate player-client contracts would repeat the same request"
         }
     }

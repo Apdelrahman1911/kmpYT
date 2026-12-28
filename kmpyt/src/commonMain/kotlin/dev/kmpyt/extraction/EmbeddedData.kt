@@ -11,7 +11,7 @@ object EmbeddedData {
         val found = mutableListOf<JsonElement>()
         fun add(text: String) { runCatching { Json.parseToJsonElement(text.trim()) }.getOrNull()?.let(found::add) }
         add(body)
-        findAllAt(Regex("<script\\b[^>]*>([\\s\\S]*?)</script\\s*>", RegexOption.IGNORE_CASE), body, listOf("<script"),
+        findAllAt(SCRIPT_TAG, body, listOf("<script"),
             scriptEnd(body)).take(64).forEach { script ->
             val text = script.groupValues[1].trim()
             add(text)
@@ -73,14 +73,13 @@ object EmbeddedData {
      */
     fun ldJsonScripts(text: String): Sequence<String> = sequence {
         val folded = foldedCase(text)
-        val opening = Regex("^<script\\b[^>]*type\\s*=\\s*[\"']application/ld\\+json[\"'][^>]*>", RegexOption.IGNORE_CASE)
         var position = 0
         while (true) {
             val start = folded.indexOf("<script", position)
             if (start < 0) break
             val tagEnd = text.indexOf('>', start)
             if (tagEnd < 0) break
-            if (opening.find(text.substring(start, tagEnd + 1)) == null) { position = start + 1; continue }
+            if (LD_JSON_OPENING.find(text.substring(start, tagEnd + 1)) == null) { position = start + 1; continue }
             val close = closingScript(text, folded, tagEnd + 1) ?: break
             yield(text.substring(tagEnd + 1, close.first))
             position = close.second
@@ -101,6 +100,9 @@ object EmbeddedData {
     }
 
     private val REGEX_SPACE = setOf(' ', '\t', '\n', '\u000B', '\u000C', '\r')
+    private val SCRIPT_TAG = Regex("<script\\b[^>]*>([\\s\\S]*?)</script\\s*>", RegexOption.IGNORE_CASE)
+    private val LD_JSON_OPENING = Regex("^<script\\b[^>]*type\\s*=\\s*[\"']application/ld\\+json[\"'][^>]*>", RegexOption.IGNORE_CASE)
+    private val SCHEME_PREFIX = Regex("^[A-Za-z][A-Za-z0-9+.-]*:")
 
     /** A window that ends just after the next closing script tag, for `<script ...>...</script>` patterns. */
     fun scriptEnd(text: String): (Int) -> Int {
@@ -136,7 +138,7 @@ object EmbeddedData {
         val b = Url(base)
         val origin = "${b.protocol.name}://${b.host}${if (b.port == b.protocol.defaultPort) "" else ":${b.port}"}"
         val absolute = when {
-            Regex("^[A-Za-z][A-Za-z0-9+.-]*:").containsMatchIn(ref) -> ref
+            SCHEME_PREFIX.containsMatchIn(ref) -> ref
             ref.startsWith("//") -> "${b.protocol.name}:$ref"
             ref.startsWith("/") -> origin + ref
             ref.startsWith("?") -> origin + b.encodedPath + ref
@@ -158,8 +160,9 @@ fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
 fun JsonObject.array(key: String): JsonArray? = this[key] as? JsonArray
 
 object ResearchRedaction {
+    private val REDACTED_HEADERS = setOf("authorization", "cookie", "set-cookie", "x-csrf-token", "x-ig-www-claim")
     fun url(value: String): String = runCatching { val u = Url(value); "${u.protocol.name}://${u.host}${if (u.port != u.protocol.defaultPort) ":${u.port}" else ""}${u.encodedPath}${if (u.parameters.isEmpty()) "" else "?[redacted]"}" }.getOrDefault("[invalid URL]")
     fun headers(values: Map<String, String>): Map<String, String> = values.mapValues { (key, value) ->
-        if (key.lowercase() in setOf("authorization", "cookie", "set-cookie", "x-csrf-token", "x-ig-www-claim")) "[redacted]" else value.take(200)
+        if (key.lowercase() in REDACTED_HEADERS) "[redacted]" else value.take(200)
     }
 }
