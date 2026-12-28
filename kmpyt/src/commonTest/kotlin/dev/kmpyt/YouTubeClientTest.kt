@@ -7,6 +7,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
 import kotlin.test.*
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 class YouTubeClientTest {
     private val id = "ABCDEFGHIJK"
@@ -174,6 +176,45 @@ class YouTubeClientTest {
                 }
             } finally { client.close() }
         }
+    }
+
+    @Test fun adDeclaringResponseResolvesWithoutDelayAndReturnsUsableRepresentations() = runTest {
+        val watchWithAds = """
+            <script>var ytInitialPlayerResponse={"videoDetails":{"videoId":"$id","channelId":"$channelId","title":"Ad fixture","author":"Fixture creator","lengthSeconds":"12"},"playabilityStatus":{"status":"OK"},"streamingData":{"formats":[{"itag":18,"url":"https://media.example/file.mp4","mimeType":"video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"","height":360,"contentLength":"100"}],"hlsManifestUrl":"https://media.example/list.m3u8"},"adPlacements":[{"adPlacementRenderer":{"config":{"adPlacementConfig":{"kind":"AD_PLACEMENT_KIND_START"}},"renderer":{"instreamVideoAdRenderer":{"playerVars":"length_seconds=5","skipOffsetMilliseconds":"5000"}}}}],"adSlots":[{"adSlotRenderer":{"adSlotMetadata":{"triggerEvent":"SLOT_TRIGGER_EVENT_BEFORE_CONTENT"},"fulfillmentContent":{"fulfilledLayout":{"playerBytesAdLayoutRenderer":{"renderingContent":{"instreamVideoAdRenderer":{"playerVars":"length_seconds=15"}}}}}}}]};</script>
+        """.trimIndent()
+        val manifestBody = "#EXTM3U\n#EXT-X-TARGETDURATION:3\n#EXTINF:3,\npart.ts\n#EXT-X-ENDLIST"
+        val client = YouTubeClient(ResearchTransport { request ->
+            when (request.stage) {
+                "youtube-watch" -> ResearchResponse(request.url, 200, watchWithAds)
+                "selected-manifest" -> ResearchResponse(request.url, 200, manifestBody)
+                else -> error("Unexpected request stage: ${request.stage}")
+            }
+        })
+        try {
+            val started = TimeSource.Monotonic.markNow()
+            val report = client.inspect(page)
+            val representations = report.media.single().representations
+            assertTrue(representations.isNotEmpty())
+            assertTrue(representations.all { it.selectable && it.availableAtEpochMs == null })
+            assertTrue(report.diagnostics.none { it.code == "PLAYBACK_AVAILABILITY_DELAY" })
+
+            val selection = assertNotNull(client.select(report))
+            val playback = client.preparePlayback(report, selection)
+            assertTrue(playback.plan.primary.selectable)
+            assertNull(playback.plan.primary.availableAtEpochMs)
+
+            val progressivePlan = client.plan(report, selection)
+            assertTrue(progressivePlan.primary.selectable)
+            assertNull(progressivePlan.primary.availableAtEpochMs)
+
+            val hls = representations.single { it.transport == TransportKind.HLS }
+            val resolvedHls = client.plan(report, YouTubeFormatSelection(hls.id))
+            assertTrue(resolvedHls.primary.selectable)
+            assertNull(resolvedHls.primary.availableAtEpochMs)
+            assertEquals(listOf("https://media.example/part.ts"), resolvedHls.primary.segments.map { it.url })
+
+            assertTrue(started.elapsedNow() < 2.seconds, "Expected resolution without ad wait delay")
+        } finally { client.close() }
     }
 
     @Test fun channelAndPlaylistConvenienceMethodsAcceptSupportedCanonicalUrlVariants() = runTest {

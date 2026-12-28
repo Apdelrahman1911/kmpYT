@@ -215,6 +215,63 @@ class YouTubeProviderTest {
         assertTrue(result.diagnostics.any { it.code == "PARSER_LIMIT_OR_INVALID_DATA" })
     }
 
+    @Test fun declaredAdWaitProducesImmediatelyAvailableRepresentationsWithoutDelayDiagnostic() {
+        val body = buildJsonObject {
+            putJsonObject("videoDetails") { put("videoId", "ABCDEFGHIJK"); put("title", "Ad-bearing video") }
+            putJsonObject("playabilityStatus") { put("status", "OK") }
+            putJsonObject("streamingData") {
+                putJsonArray("formats") {
+                    add(buildJsonObject {
+                        put("itag", 18); put("url", "/muxed.mp4"); put("mimeType", "video/mp4"); put("contentLength", "90")
+                    })
+                }
+                putJsonArray("adaptiveFormats") {
+                    add(buildJsonObject {
+                        put("itag", 140); put("url", "/audio.m4a"); put("mimeType", "audio/mp4"); put("contentLength", "40")
+                    })
+                }
+            }
+            putJsonArray("adPlacements") {
+                add(buildJsonObject {
+                    putJsonObject("adPlacementRenderer") {
+                        putJsonObject("config") { putJsonObject("adPlacementConfig") { put("kind", "AD_PLACEMENT_KIND_START") } }
+                        putJsonObject("renderer") {
+                            putJsonObject("instreamVideoAdRenderer") {
+                                put("playerVars", "length_seconds=5")
+                                put("skipOffsetMilliseconds", "5000")
+                            }
+                        }
+                    }
+                })
+            }
+            putJsonArray("adSlots") {
+                add(buildJsonObject {
+                    putJsonObject("adSlotRenderer") {
+                        putJsonObject("adSlotMetadata") { put("triggerEvent", "SLOT_TRIGGER_EVENT_BEFORE_CONTENT") }
+                        putJsonObject("fulfillmentContent") {
+                            putJsonObject("fulfilledLayout") {
+                                putJsonObject("playerBytesAdLayoutRenderer") {
+                                    putJsonObject("renderingContent") {
+                                        putJsonObject("instreamVideoAdRenderer") {
+                                            put("playerVars", "length_seconds=15")
+                                            put("skipOffsetMilliseconds", "5000")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                })
+            }
+        }.toString()
+        val result = provider.parse(context, body)
+        val representations = result.media.single().representations
+        assertEquals(2, representations.size)
+        assertTrue(representations.all { it.selectable && it.availableAtEpochMs == null })
+        assertTrue(result.diagnostics.none { it.code == "PLAYBACK_AVAILABILITY_DELAY" })
+        assertTrue(result.diagnostics.none { it.code == "PLAYBACK_AVAILABILITY_UNSUPPORTED" })
+    }
+
     @Test fun requestPlanSerializesValidRequestsOnlyToAuthorizedResponseOrigin() = runTest {
         val seen = mutableListOf<String>()
         val client = HttpClient(MockEngine { request ->

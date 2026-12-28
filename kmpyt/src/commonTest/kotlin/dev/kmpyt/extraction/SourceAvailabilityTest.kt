@@ -41,28 +41,19 @@ class SourceAvailabilityTest {
         Representation("140", "https://owned.test/audio.m4a", TrackRole.AUDIO, mimeType = "audio/mp4",
             codecs = "mp4a.40.2", sizeBytes = 16, availableAtEpochMs = availableAt), inspectionUrl = watch, mediaId = "ABCDEFGHIJK")
 
-    @Test fun sourceSkipTimeDeterminesAvailabilityAndIsNotAnExpiredLink() {
-        val result = parse(player())
-        val audio = result.media.single().representations.single()
-        assertTrue(audio.selectable)
-        assertEquals(15_000L, audio.availableAtEpochMs)
-        assertTrue(result.diagnostics.any { it.code == "PLAYBACK_AVAILABILITY_DELAY" })
-        assertFalse(result.diagnostics.any { it.code == "SOURCE_URL_EXPIRED" })
-    }
+    @Test fun waitMillisReturnsZeroForAdPlacementsAndAdSlots() {
+        val withAdPlacement = player(listOf(placement(renderer = renderer(seconds = "5", skip = "5000"))))
+        assertEquals(0L, SourceAvailability.waitMillis(withAdPlacement))
+        assertEquals(0L, SourceAvailability.waitMillis(player(listOf(placement(renderer = renderer("3", null)), placement("AD_PLACEMENT_KIND_MIDROLL")))))
+        assertEquals(0L, SourceAvailability.waitMillis(player(emptyList())))
 
-    @Test fun nonSkippableSourceWaitUsesDurationAndIgnoresMidroll() {
-        val result = parse(player(listOf(placement(renderer = renderer("3", null)), placement("AD_PLACEMENT_KIND_MIDROLL"))))
-        assertEquals(13_000L, result.media.single().representations.single().availableAtEpochMs)
-        assertNull(parse(player(emptyList())).media.single().representations.single().availableAtEpochMs)
-    }
-
-    @Test fun sequentialBeforeContentSlotsAddOnlyTheirDeclaredWaits() {
-        val value = buildJsonObject {
+        val withAdSlots = buildJsonObject {
             put("adSlots", buildJsonArray { add(buildJsonObject {
                 put("adSlotRenderer", buildJsonObject {
                     put("adSlotMetadata", buildJsonObject { put("triggerEvent", "SLOT_TRIGGER_EVENT_BEFORE_CONTENT") })
                     put("fulfillmentContent", buildJsonObject { put("fulfilledLayout", buildJsonObject {
                         put("playerBytesAdLayoutRenderer", buildJsonObject { put("renderingContent", buildJsonObject {
+                            put("instreamVideoAdRenderer", renderer(seconds = "5", skip = "5000"))
                             put("playerBytesSequentialLayoutRenderer", buildJsonObject { put("sequentialLayouts", buildJsonArray {
                                 for (ad in listOf(renderer("10", "2500"), renderer("3", null))) add(buildJsonObject {
                                     put("playerBytesAdLayoutRenderer", buildJsonObject {
@@ -75,14 +66,25 @@ class SourceAvailabilityTest {
                 })
             }) })
         }
-        assertEquals(5500L, SourceAvailability.waitMillis(value))
+        assertEquals(0L, SourceAvailability.waitMillis(withAdSlots))
+        assertEquals(0L, SourceAvailability.waitMillis(player(listOf(placement(renderer = renderer("3600", null))))))
+        assertEquals(0L, SourceAvailability.waitMillis(player(List(65) { placement() })))
     }
 
-    @Test fun excessiveOrOverflowingWaitStaysUnavailableInsteadOfBeingShortened() {
-        for (result in listOf(parse(player(listOf(placement(renderer = renderer("3600", null))))),
-            parse(player(), Long.MAX_VALUE - 1000), parse(player(List(65) { placement() })))) {
-            assertFalse(result.media.single().representations.single().selectable)
-            assertTrue(result.diagnostics.any { it.code == "PLAYBACK_AVAILABILITY_UNSUPPORTED" })
+    @Test fun adDeclaringResponsesStayImmediatelyAvailableWithoutDelayDiagnostics() {
+        for (result in listOf(
+            parse(player(listOf(placement(renderer = renderer("5", "5000"))))),
+            parse(player(listOf(placement(renderer = renderer("3", null)), placement("AD_PLACEMENT_KIND_MIDROLL")))),
+            parse(player(listOf(placement(renderer = renderer("3600", null))))),
+            parse(player(), Long.MAX_VALUE - 1000),
+            parse(player(List(65) { placement() })),
+        )) {
+            val audio = result.media.single().representations.single()
+            assertTrue(audio.selectable)
+            assertNull(audio.availableAtEpochMs)
+            assertFalse(result.diagnostics.any { it.code == "PLAYBACK_AVAILABILITY_DELAY" })
+            assertFalse(result.diagnostics.any { it.code == "PLAYBACK_AVAILABILITY_UNSUPPORTED" })
+            assertFalse(result.diagnostics.any { it.code == "SOURCE_URL_EXPIRED" })
         }
     }
 
@@ -95,6 +97,7 @@ class SourceAvailabilityTest {
         job.cancelAndJoin()
         assertFalse(opened)
         SourceAvailability.await(plan(10_000)) { 10_000 + currentTime }
+        SourceAvailability.await(plan(null)) { 10_000 + currentTime }
         assertEquals(4999L, currentTime)
     }
 
@@ -116,19 +119,23 @@ class SourceAvailabilityTest {
             assertTrue(Clock.System.now().toEpochMilliseconds() >= nextDeadline)
         } finally { client.close() }
     }
-    @Test fun availabilityIsAnchoredToTheActualPlayerResponseInsteadOfInspectionStart() = runTest {
+
+    @Test fun extractedPlayerResponseWithAdsLeavesAvailabilityNull() = runTest {
         var now = 10_000L
         val contract = YouTubeClientContract("Authored client", "https://owned.test/player", buildJsonObject {
             put("clientName", "OWNED"); put("clientVersion", "1")
         })
         val extractor = YouTubeResponseExtractor(ResearchTransport { request ->
             now = 20_000L
-            ResearchResponse(request.url, 200, player().toString())
+            ResearchResponse(request.url, 200, player(listOf(placement(renderer = renderer("5", "5000")))).toString())
         }, options = YouTubeResponseExtractionOptions(clients = listOf(contract)), nowEpochMs = { now })
         try {
             val initial = """{"videoDetails":{"videoId":"ABCDEFGHIJK","title":"Authored metadata"}}"""
             val result = extractor.extract(ExtractionContext(watch, watch, 10_000), ResearchResponse(watch, 200, initial))
-            assertEquals(25_000L, result.media.single().representations.single().availableAtEpochMs)
+            val audio = result.media.single().representations.single()
+            assertTrue(audio.selectable)
+            assertNull(audio.availableAtEpochMs)
+            assertFalse(result.diagnostics.any { it.code == "PLAYBACK_AVAILABILITY_DELAY" })
         } finally { extractor.close() }
     }
 
