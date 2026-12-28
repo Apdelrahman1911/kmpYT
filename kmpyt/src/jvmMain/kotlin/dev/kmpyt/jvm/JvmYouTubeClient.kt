@@ -1,5 +1,6 @@
 package dev.kmpyt.jvm
 
+import dev.kmpyt.FileYouTubePlayerProgramStore
 import dev.kmpyt.YouTubeClient
 import dev.kmpyt.YouTubeDownloader
 import dev.kmpyt.YouTubeDownloadProgress
@@ -32,7 +33,10 @@ fun createJvmYouTubeClient(ffmpegPath: String? = System.getenv("KMPYT_FFMPEG")):
 
 /** Explicit runtime paths avoid application-wide environment/property changes. */
 fun createJvmYouTubeClient(ffmpegPath: String? = System.getenv("KMPYT_FFMPEG"),
-    runtimeOptions: DesktopYouTubeRuntimeOptions): YouTubeClient {
+    runtimeOptions: DesktopYouTubeRuntimeOptions,
+    programStore: dev.kmpyt.extraction.YouTubePlayerProgramStore? = null): YouTubeClient {
+    val store = programStore ?: FileYouTubePlayerProgramStore(
+        java.io.File(runtimeOptions.temporaryDirectory ?: System.getProperty("java.io.tmpdir"), "kmpyt-player-programs"))
     val runtime = DesktopYouTubeJavaScriptRuntime(runtimeOptions)
     val http = HttpClient(CIO) {
         expectSuccess = false
@@ -42,6 +46,7 @@ fun createJvmYouTubeClient(ffmpegPath: String? = System.getenv("KMPYT_FFMPEG"),
     }
     return YouTubeClient(KtorResearchTransport(http, maximumBytes = 8_000_000), runtime, JvmYouTubeDownloader(http, ffmpegPath),
         onClose = { try { runtime.close() } finally { http.close() } }, platformName = "JVM",
+        programStore = store,
         playbackAdapter = createJvmYouTubeSabrPlaybackAdapter(http,
             java.io.File(runtimeOptions.temporaryDirectory ?: System.getProperty("java.io.tmpdir")).canonicalPath))
 }

@@ -14,7 +14,7 @@ object YouTubePublicPlayerClients {
     const val SOURCE_VERSION = "yt-dlp 2026.10.26"
 
     /** Pinned public profile names, in kmpYT's default request order. */
-    val DEFAULT_ORDER = listOf("TVHTML5", "VISIONOS")
+    val DEFAULT_ORDER = listOf("VISIONOS", "TVHTML5")
 
     /**
      * The pinned profiles in [order] (client names; unknown names are ignored and omitted

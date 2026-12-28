@@ -175,8 +175,8 @@ class YouTubeResponseExtractor(
                 // An empty watch catalogue does not establish an audio-only source.
                 // When progressive lookup is requested, keep checking the bounded
                 // client list until the accumulated responses provide a complete selection.
-                if (!(options.requestObservedProgressiveAlternatives || options.requestPublicProgressiveAlternatives) ||
-                    hasCompleteProgressiveResources(best, allowAudioOnly = declaredAudioOnly)) break
+                if (hasCompleteProgressiveResources(best, allowAudioOnly = declaredAudioOnly)) break
+                if (!(options.requestObservedProgressiveAlternatives || options.requestPublicProgressiveAlternatives)) break
             }
         }
         return best.copy(diagnostics = (best.diagnostics + diagnostics).distinct())
@@ -338,8 +338,14 @@ class YouTubeResponseExtractor(
  * wait, never shorten or remove one.
  */
 internal fun sharedSourceAvailability(media: ExtractedMedia): ExtractedMedia {
-    val deadline = media.representations.mapNotNull { it.availableAtEpochMs }.maxOrNull() ?: return media
-    return media.copy(representations = media.representations.map {
-        if ((it.availableAtEpochMs ?: Long.MIN_VALUE) < deadline) it.copy(availableAtEpochMs = deadline) else it
+    // Waits are applied per transport: SABR tracks from one response share a session
+    // deadline, but a progressive track from another profile must keep its own declared
+    // wait instead of inheriting a slower profile's pre-roll declaration.
+    val deadlines = media.representations.groupBy { it.transport }.mapValues { (_, reps) ->
+        reps.mapNotNull { it.availableAtEpochMs }.maxOrNull() }
+    if (deadlines.values.all { it == null }) return media
+    return media.copy(representations = media.representations.map { rep ->
+        val deadline = deadlines[rep.transport] ?: return@map rep
+        if ((rep.availableAtEpochMs ?: Long.MIN_VALUE) < deadline) rep.copy(availableAtEpochMs = deadline) else rep
     })
 }

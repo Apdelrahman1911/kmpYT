@@ -288,6 +288,7 @@ class YouTubeProvider(private val transforms: YouTubeUrlTransforms? = null,
                 representations += Representation(key, url, TrackRole.MUXED, transport, mimeType = mime,
                     durationMs = durationMs, expiresAtEpochMs = expiry, unavailableReason = reason, availableAtEpochMs = availableAt)
             }
+            if (durationMs == null) diagnostic("DURATION_NOT_PROVIDED", "Player data has no lengthSeconds; static playback requires a duration, so live or premiere media needs a manifest path.")
             manifest("hlsManifestUrl", TransportKind.HLS, "application/vnd.apple.mpegurl")
             manifest("dashManifestUrl", TransportKind.DASH, "application/dash+xml")
             if (hasSabr) {
