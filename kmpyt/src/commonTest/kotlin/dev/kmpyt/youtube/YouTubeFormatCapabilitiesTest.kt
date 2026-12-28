@@ -17,6 +17,29 @@ class YouTubeFormatCapabilitiesTest {
     private fun media(vararg formats: Representation) = ExtractedMedia("ABCDEFGHIJK", ProviderId.YOUTUBE,
         "Actual video", "https://youtube.com/watch?v=ABCDEFGHIJK", formats.toList())
 
+    @Test fun audioOnlySelectionPrefersMp4AacOverOpusAndReturnsNullWhenNoAudioIsSelectable() {
+        val opus = audio.copy(id = "251", mimeType = "audio/webm", codecs = "opus", bitrate = 130_000)
+        val aac = audio.copy(id = "140", bitrate = 128_000)
+        val chosen = YouTubeFormatSelection.choose(media(opus, aac), "JVM", audioOnly = true)
+        assertEquals("140", chosen?.primaryId)
+        assertNull(YouTubeFormatSelection.choose(media(video), "JVM", audioOnly = true))
+        assertNull(YouTubeFormatSelection.choose(media(aac.copy(unavailableReason = "Player reports VIDEO_UNPLAYABLE")), "JVM", audioOnly = true))
+    }
+
+    @Test fun audioOnlySelectionPrefersOriginalOverDubbedAndAutoDubbed() {
+        val dubbed = audio.copy(id = "140@es", audioDisplayName = "Spanish", audioIsAutoDubbed = true, bitrate = 200_000)
+        val original = audio.copy(id = "140@en", audioDisplayName = "English (Original)", bitrate = 100_000)
+        assertEquals("140@en", YouTubeFormatSelection.choose(media(dubbed, original), "JVM", audioOnly = true)?.primaryId)
+    }
+
+    @Test fun sabrAudioNeedsDeclaredSizeToBeSelectable() {
+        val sabr = audio.copy(id = "140", transport = TransportKind.SABR,
+            sabr = YouTubeSabrResource("ABCDEFGHIJK", "https://rr1.googlevideo.com/sabr",
+                "e30=", SabrFormatId(140, 1uL, null), SabrClientInfo(101, "1.02")))
+        assertFalse(sabr.copy(sizeBytes = null).selectable)
+        assertTrue(sabr.copy(sizeBytes = 2_000).selectable)
+    }
+
     @Test fun rejectsAndroidWebmPairBeforeTransferButRetainsStandaloneAudio() {
         val opus = audio.copy(id = "251", mimeType = "audio/webm", codecs = "opus")
         assertNotNull(YouTubeFormatCapabilities.downloadProblem(video, opus, "Android"))

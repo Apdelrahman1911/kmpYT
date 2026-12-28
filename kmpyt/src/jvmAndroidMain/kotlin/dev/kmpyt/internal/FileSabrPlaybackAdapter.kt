@@ -52,8 +52,9 @@ internal class FileSabrPlaybackAdapter(
                 }
                 authorization.requireResource(request, requireNotNull(request.plan.primary.sabr).endpoint)
                 currentCoroutineContext().ensureActive()
-                val parent = File(cacheDirectory)
-                require(parent.isAbsolute && parent.canonicalFile == parent.absoluteFile && parent.isDirectory && parent.canWrite()) {
+                // Resolve symlinks (macOS /var -> /private/var) before the identity check.
+                val parent = File(cacheDirectory).canonicalFile
+                require(parent.isAbsolute && parent.isDirectory && parent.canWrite()) {
                     "Choose an existing writable private playback cache directory."
                 }
                 MediaStorageSpace.requireAvailable(parent, total)

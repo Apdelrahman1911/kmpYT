@@ -17,8 +17,14 @@ internal actual fun checkpointEntry(file: File): CheckpointEntry {
     }
     // Windows File.getCanonicalFile() need not resolve symbolic links. Check the
     // entry without following it, then reject paths redirected by a junction.
+    // Compare against the parent's real path so an ancestor symlink (macOS
+    // /var -> /private/var) does not reject ordinary entries beneath it.
+    val redirected = try {
+        val parentReal = path.toFile().parentFile?.canonicalFile?.toPath()
+        parentReal != null && parentReal.resolve(path.fileName) != path.toRealPath()
+    } catch (_: java.io.IOException) { true }
     return when {
-        attributes.isSymbolicLink || attributes.isOther || path.toRealPath() != path -> CheckpointEntry.Unsupported
+        attributes.isSymbolicLink || attributes.isOther || redirected -> CheckpointEntry.Unsupported
         attributes.isDirectory -> CheckpointEntry.Directory
         attributes.isRegularFile -> CheckpointEntry.File
         else -> CheckpointEntry.Unsupported

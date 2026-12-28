@@ -40,7 +40,7 @@ exec /bin/sleep 60
             val audio = Representation("a", "https://example.invalid/audio", TrackRole.AUDIO)
             val failure = assertFailsWith<IllegalStateException> {
                 withTimeout(8_000) {
-                    JvmMediaProcessor(executable.absolutePath, remuxStallTimeoutMs = 300)
+                    JvmMediaProcessor(executable.absolutePath, remuxStallTimeoutMs = 2_000)
                         .materialize(primary, audio, { _, resource -> resource.writeText("authored bytes") }, output)
                 }
             }

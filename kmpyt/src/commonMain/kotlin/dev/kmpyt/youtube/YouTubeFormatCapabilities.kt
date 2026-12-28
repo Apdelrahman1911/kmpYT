@@ -120,6 +120,7 @@ data class YouTubeFormatSelection(val primaryId: String, val audioId: String? = 
                     .thenByDescending { it.audioIsDefault == true }
                     .thenBy { it.isDrc == true }
                     .thenByDescending { it.transport == TransportKind.PROGRESSIVE }
+                    .thenByDescending { it.mimeType.substringBefore(';').trim().lowercase() == "audio/mp4" }
                     .thenByDescending { it.bitrate ?: 0L }
                     .thenBy { it.id })
             if (audioOnly) return audio.firstOrNull {
@@ -137,11 +138,26 @@ data class YouTubeFormatSelection(val primaryId: String, val audioId: String? = 
                     (originalAudio.isEmpty() || primary.audioProvenance == AudioTrackProvenance.ORIGINAL || primary.id == preferredPrimaryId) &&
                     YouTubeFormatCapabilities.downloadProblem(primary, null, platformName) == null)
                     return YouTubeFormatSelection(primary.id)
-                if (primary.role == TrackRole.VIDEO) audio.firstOrNull {
-                    YouTubeFormatCapabilities.downloadProblem(primary, it, platformName) == null
-                }?.let { return YouTubeFormatSelection(primary.id, it.id) }
+                if (primary.role == TrackRole.VIDEO) {
+                    val compatible = audio.filter {
+                        YouTubeFormatCapabilities.downloadProblem(primary, it, platformName) == null
+                    }
+                    compatible.firstOrNull { containerFamily(it) == containerFamily(primary) }
+                        ?.let { return YouTubeFormatSelection(primary.id, it.id) }
+                    compatible.firstOrNull()
+                        ?.let { return YouTubeFormatSelection(primary.id, it.id) }
+                }
             }
             return null
+        }
+
+        private fun containerFamily(track: Representation): String {
+            val mime = track.mimeType.substringBefore(';').trim().lowercase()
+            return when {
+                mime.contains("webm") -> "webm"
+                mime.contains("mp4") -> "mp4"
+                else -> mime
+            }
         }
 
         /** A separately reviewable alternative, never a mutation of the user's selected tracks. */
