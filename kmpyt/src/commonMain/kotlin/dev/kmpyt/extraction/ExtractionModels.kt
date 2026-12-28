@@ -58,8 +58,11 @@ private val originalAudioLabel = Regex("(?:^|\\s)(?:original|\\(original\\))$", 
         }
     }
 
-    val selectable: Boolean get() = unavailableReason == null && !url.isNullOrBlank() &&
-        (transport in setOf(TransportKind.PROGRESSIVE, TransportKind.HLS, TransportKind.DASH) || transport == TransportKind.SABR && sabr != null && sizeBytes != null && sizeBytes > 0)
+    val selectable: Boolean get() = unavailableReason == null && !url.isNullOrBlank() && when (transport) {
+        TransportKind.PROGRESSIVE, TransportKind.HLS, TransportKind.DASH -> true
+        TransportKind.SABR -> sabr != null && sizeBytes != null && sizeBytes > 0
+        TransportKind.UNRESOLVED -> false
+    }
 }
 
 /** A catalogue descriptor may have no resource URL. It must never become a fabricated task URL. */

@@ -36,6 +36,14 @@ internal class JvmMediaProcessor(
                     else listOfNotNull(track.initialization) + track.segments
                 require(resources.size in 1..4096) { "The source has too many media segments." }
                 val assembled = File(temporary, name)
+                if (resources.size == 1) {
+                    currentCoroutineContext().ensureActive()
+                    val resource = resources.single()
+                    fetch(resource, assembled)
+                    require(assembled.isFile && assembled.length() > 0) { "The source returned empty media." }
+                    require(resource.rangeLength == null || assembled.length() == resource.rangeLength) { "The source returned an incomplete media range." }
+                    return assembled
+                }
                 assembled.outputStream().use { destination ->
                     for ((index, resource) in resources.withIndex()) {
                         currentCoroutineContext().ensureActive()

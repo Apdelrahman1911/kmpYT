@@ -4,6 +4,7 @@ import dev.kmpyt.MediaKind
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
@@ -151,7 +152,7 @@ class YouTubeSabrStreamingSession(client: HttpClient, val request: SourcePlaybac
     private val commands = Mutex()
     private var worker: Job? = null
     private val mutable: MutableStateFlow<SabrStreamingState>
-    val state get() = mutable.asStateFlow()
+    val state: StateFlow<SabrStreamingState>
 
     init {
         request.requireStaticSabr()
@@ -164,6 +165,7 @@ class YouTubeSabrStreamingSession(client: HttpClient, val request: SourcePlaybac
         require(transferLimits.maxOutputBytes <= limits.maxBytes)
         mutable = MutableStateFlow(SabrStreamingState(SabrStreamingStatus.IDLE,
             tracks.map { SabrStreamingCoverage(it.role, requireNotNull(it.sizeBytes), emptyList(), emptyList()) }, totalBytes = total))
+        state = mutable.asStateFlow()
         transfer = YouTubeSabrTransfer(client, transferLimits)
     }
 

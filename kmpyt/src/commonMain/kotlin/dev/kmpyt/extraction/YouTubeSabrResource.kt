@@ -3,11 +3,13 @@ package dev.kmpyt.extraction
 import io.ktor.util.decodeBase64Bytes
 import kotlinx.serialization.Serializable
 
+private val VIDEO_ID_PATTERN = Regex("[A-Za-z0-9_-]{11}")
+
 /** A shared protocol endpoint plus exact source identity, never an invented per-format MP4 URL. */
 @Serializable data class YouTubeSabrResource(val videoId: String, val endpoint: String,
     val configuration: String, val formatId: SabrFormatId, val clientInfo: SabrClientInfo) {
     init {
-        require(Regex("[A-Za-z0-9_-]{11}").matches(videoId))
+        require(VIDEO_ID_PATTERN.matches(videoId))
         require(configuration.length in 1..131072)
         require(configuration.decodeBase64Bytes().size in 1..98304)
     }

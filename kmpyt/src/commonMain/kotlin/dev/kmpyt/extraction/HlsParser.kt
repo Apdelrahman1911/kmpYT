@@ -5,6 +5,7 @@ import kotlin.math.roundToLong
 /** Bounded, unencrypted master/VOD parsing. Fetching is deliberately outside this parser. */
 object HlsParser : ManifestParser {
     private const val MAX_SEGMENTS = 4096
+    private val AUDIO_EXTENSIONS = setOf("aac", "m4a", "mp3")
 
     override fun parse(url: String, body: String): ManifestResult = try {
         require(body.length <= EmbeddedData.MAX_BODY) { "HLS manifest exceeds the parser limit" }
@@ -118,7 +119,7 @@ object HlsParser : ManifestParser {
             }
         }
         require(duration == null && range == null && segments.isNotEmpty()) { "Incomplete HLS VOD playlist" }
-        val audio = segments.all { it.url.substringBefore('?').substringBefore('#').substringAfterLast('.').lowercase() in setOf("aac", "m4a", "mp3") }
+        val audio = segments.all { it.url.substringBefore('?').substringBefore('#').substringAfterLast('.').lowercase() in AUDIO_EXTENSIONS }
         return ManifestResult(listOf(Representation("hls-vod", url, if (audio) TrackRole.AUDIO else TrackRole.MUXED,
             TransportKind.HLS, if (audio) "audio/mp4" else if (initialization != null) "video/mp4" else "video/mp2t",
             durationMs = totalMs, segments = segments, initialization = initialization, manifestUrl = url)))

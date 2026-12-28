@@ -6,9 +6,11 @@ interface YouTubeJavaScriptRuntime {
     fun prepare(program: String): YouTubeJavaScriptSession
 }
 
+private val FAILURE_CODE = Regex("[A-Za-z0-9_$:-]+")
+
 /** Only bounded symbolic codes cross the native boundary, never JavaScript payloads or stacks. */
 class YouTubeJavaScriptFailure(val code: String) : IllegalStateException("Offline player JavaScript failed ($code).") {
-    init { require(code.length in 1..128 && Regex("[A-Za-z0-9_$:-]+").matches(code)) }
+    init { require(code.length in 1..128 && FAILURE_CODE.matches(code)) }
 }
 
 enum class YouTubeJavaScriptFunction { SIGNATURE, THROTTLING }

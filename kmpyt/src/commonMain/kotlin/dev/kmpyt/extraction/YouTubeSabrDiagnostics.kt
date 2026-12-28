@@ -10,7 +10,7 @@ fun SabrTransferException.safeSummary(): String {
     val fullyClassified = responseDiagnostics.count { it.completeFraming }
     val media = responseDiagnostics.sumOf { it.mediaPayloadBytes }
     val committed = responseDiagnostics.sumOf { it.committedBytes }
-    val headers = responseDiagnostics.flatMap { it.mediaHeaders }.take(4).joinToString("|") {
+    val headers = responseDiagnostics.asSequence().flatMap { it.mediaHeaders.asSequence() }.take(4).joinToString("|") {
         "id=${it.headerId},itag=${it.itag},offset=${it.offset},length=${it.length},init=${it.isInitialization},sequence=${it.sequenceNumber},compression=${it.compression}"
     }
     return "SABR transfer stopped ($code${httpStatus?.let { ", HTTP $it" }.orEmpty()}; " +

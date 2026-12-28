@@ -251,11 +251,26 @@ private fun validateCaptionDocument(document: YouTubeCaptionDocument) {
 /** Recomputed from media position, so pause, seek and playback speed need no independent subtitle timer. */
 class CaptionTimeline(document: YouTubeCaptionDocument) {
     private val cues = document.cues.sortedWith(compareBy<YouTubeCaptionCue> { it.startMs }.thenBy { it.endMs })
+    private val prefixMaxEndMs = LongArray(cues.size).also { array ->
+        var maxEnd = Long.MIN_VALUE
+        for (i in cues.indices) {
+            if (cues[i].endMs > maxEnd) maxEnd = cues[i].endMs
+            array[i] = maxEnd
+        }
+    }
 
     fun textAt(positionMs: Long): String {
         if (positionMs < 0) return ""
+        var low = 0
+        var high = cues.size
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (prefixMaxEndMs[mid] <= positionMs) low = mid + 1 else high = mid
+        }
+        if (low == cues.size || cues[low].startMs > positionMs) return ""
         val lines = linkedMapOf<String, String>()
-        for ((index, cue) in cues.withIndex()) {
+        for (index in low until cues.size) {
+            val cue = cues[index]
             if (cue.startMs > positionMs) break
             if (positionMs >= cue.endMs) continue
             val text = if (cue.segments.any { it.offsetMs != null }) cue.segments
@@ -269,6 +284,8 @@ class CaptionTimeline(document: YouTubeCaptionDocument) {
 }
 
 object CaptionDocuments {
+    private val BLANK_LINES = Regex("\n[ \\t]*\n+")
+
     fun export(document: YouTubeCaptionDocument, format: CaptionExportFormat): String {
         validateCaptionDocument(document)
         require(document.cues.isNotEmpty()) { "This subtitle track contains no cues to export." }
@@ -279,7 +296,7 @@ object CaptionDocuments {
                 append(timestamp(cue.startMs, format)).append(" --> ").append(timestamp(cue.endMs, format)).append('\n')
                 append(cue.text.replace("\r\n", "\n").replace('\r', '\n')
                     .filter { it.code >= 32 || it == '\n' || it == '\t' }
-                    .replace(Regex("\n[ \\t]*\n+"), "\n")
+                    .replace(BLANK_LINES, "\n")
                     .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
                     .trim()).append("\n\n")
             }

@@ -41,10 +41,12 @@ data class YouTubeClientContract(
 
 enum class YouTubeClientProvenance { RESPONSE_DECLARED_BROWSER, EXPLICIT_AUTHORIZED_CONTRACT, PINNED_PUBLIC_CLIENT }
 
+private val ISSUER_ID = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
 /** Opaque source generation prevents sharing a grant between different player contracts. */
 class YouTubePlayerIntegrityContract(val issuerId: String, val sourceGeneration: String) {
     init {
-        require(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,127}").matches(issuerId))
+        require(ISSUER_ID.matches(issuerId))
         require(sourceGeneration.length in 1..65_536 && sourceGeneration.none { it.code < 32 })
     }
     override fun toString() = "YouTubePlayerIntegrityContract(issuer=$issuerId,generation=redacted)"

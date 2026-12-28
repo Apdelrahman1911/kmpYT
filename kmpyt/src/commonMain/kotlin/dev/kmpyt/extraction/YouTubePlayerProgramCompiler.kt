@@ -377,7 +377,7 @@ class BoundedYouTubePlayerProgramCompiler : YouTubePlayerProgramCompiler {
                 add(source.substring(start, i), Kind.NUMBER); continue
             }
             // A regex literal is opaque. It cannot participate in a compiled array function.
-            val regexStart = c == '/' && (result.isEmpty() || result.last().value in setOf("=", "(", "[", ":", ",", "return", "!", "&&", "||", "?"))
+            val regexStart = c == '/' && (result.isEmpty() || result.last().value in REGEX_PREFIX)
             if (regexStart) {
                 i++; var escaped = false; var characterClass = false; var closed = false
                 while (i < source.length) {
@@ -390,9 +390,9 @@ class BoundedYouTubePlayerProgramCompiler : YouTubePlayerProgramCompiler {
                 require(closed); while (i < source.length && source[i].isLetter()) i++
                 add("<regex>", Kind.OPAQUE); continue
             }
-            val pair = source.substring(i, minOf(source.length, i + 2))
-            if (pair in setOf("=>", "++", "--", "+=", "-=", "%=", "==", "!=", "&&", "||", "<=", ">=")) { add(pair, Kind.SYMBOL); i += 2 }
-            else { add(c.toString(), Kind.SYMBOL); i++ }
+            val pair = if (i + 1 < source.length) PAIRS[c]?.get(source[i + 1]) else null
+            if (pair != null) { add(pair, Kind.SYMBOL); i += 2 }
+            else { add(SINGLE_CHAR_TOKENS.getOrNull(c.code) ?: c.toString(), Kind.SYMBOL); i++ }
         }
         return result
     }
@@ -403,5 +403,9 @@ class BoundedYouTubePlayerProgramCompiler : YouTubePlayerProgramCompiler {
         private const val MAX_INPUT = 8192
         private const val MAX_OPERATIONS = 64
         private val IDENTIFIER = Regex("[A-Za-z_$][A-Za-z0-9_$]*")
+        private val SINGLE_CHAR_TOKENS = Array(128) { it.toChar().toString() }
+        private val REGEX_PREFIX = setOf("=", "(", "[", ":", ",", "return", "!", "&&", "||", "?")
+        private val PAIRS = setOf("=>", "++", "--", "+=", "-=", "%=", "==", "!=", "&&", "||", "<=", ">=")
+            .groupBy { it.first() }.mapValues { (_, symbols) -> symbols.associateBy { it.last() } }
     }
 }

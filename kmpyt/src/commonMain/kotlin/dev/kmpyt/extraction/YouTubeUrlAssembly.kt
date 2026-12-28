@@ -6,12 +6,15 @@ import io.ktor.http.parseQueryString
 
 /** Only the supplied signature/n parameter changes; other signed query bytes remain verbatim. */
 object YouTubeUrlAssembly {
+    private val PARAM_NAME = Regex("[A-Za-z][A-Za-z0-9_-]{0,63}")
+    private val FORBIDDEN_PARAMS = setOf("url", "host", "scheme", "expire", "itag")
+
     fun replaceParameter(url: String, name: String, value: String): String {
-        require(Regex("[A-Za-z][A-Za-z0-9_-]{0,63}").matches(name)) { "Invalid player URL parameter name." }
-        require(name.lowercase() !in setOf("url", "host", "scheme", "expire", "itag")) { "Player transformation cannot change the resource identity." }
+        require(PARAM_NAME.matches(name)) { "Invalid player URL parameter name." }
+        require(name.lowercase() !in FORBIDDEN_PARAMS) { "Player transformation cannot change the resource identity." }
         require(value.isNotEmpty() && value.length <= 8192 && value.none { it.code < 32 }) { "Invalid player transformation output." }
         val parsed = Url(url)
-        require(parsed.protocol.name in setOf("https", "http") && parsed.host.isNotBlank() && parsed.user.isNullOrEmpty() && parsed.password.isNullOrEmpty())
+        require((parsed.protocol.name == "https" || parsed.protocol.name == "http") && parsed.host.isNotBlank() && parsed.user.isNullOrEmpty() && parsed.password.isNullOrEmpty())
         val beforeFragment = url.substringBefore('#')
         val fragment = if ('#' in url) "#${url.substringAfter('#')}" else ""
         val base = beforeFragment.substringBefore('?')

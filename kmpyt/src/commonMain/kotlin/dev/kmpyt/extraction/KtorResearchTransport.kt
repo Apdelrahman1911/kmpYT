@@ -11,7 +11,7 @@ class KtorResearchTransport(private val client: HttpClient, private val maximumB
     private val sessionHeaders: (ResearchRequest) -> Map<String,String> = { emptyMap() }) : ResearchTransport {
     override suspend fun execute(request: ResearchRequest): ResearchResponse {
         ResearchAccess.origin(request.url)
-        require(request.method in setOf("GET","POST","HEAD")) { "Unsupported research request method" }
+        require(request.method == "GET" || request.method == "POST" || request.method == "HEAD") { "Unsupported research request method" }
         require(maximumBytes in 1..8_000_000) { "Invalid response byte limit" }
         val headers = sessionHeaders(request)
         // The response block calls Ktor's streaming path (skipSaveBody). A plain
@@ -23,15 +23,27 @@ class KtorResearchTransport(private val client: HttpClient, private val maximumB
             request.body?.let { setBody(it) }
         }.execute { response ->
             require(request.method=="HEAD" || (response.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: 0) <= maximumBytes) { "Response exceeds the research byte limit" }
-            val channel=response.bodyAsChannel();val buffer=ByteArray(8192);val chunks=mutableListOf<ByteArray>();var size=0
+            val channel = response.bodyAsChannel()
+            var bytes = ByteArray(minOf(8192, maximumBytes))
+            var size = 0
             try {
-                while(true) { val n=channel.readAvailable(buffer);if(n<0)break
-                    require(size+n<=maximumBytes) { "Response exceeds the research byte limit" }
-                    if(n>0) { chunks+=buffer.copyOf(n);size+=n }
+                while (true) {
+                    if (size == maximumBytes) {
+                        val probe = ByteArray(1)
+                        val extra = channel.readAvailable(probe, 0, 1)
+                        if (extra < 0) break
+                        require(extra == 0) { "Response exceeds the research byte limit" }
+                        continue
+                    }
+                    if (size == bytes.size) {
+                        bytes = bytes.copyOf(minOf(maximumBytes, bytes.size * 2))
+                    }
+                    val n = channel.readAvailable(bytes, size, bytes.size - size)
+                    if (n < 0) break
+                    size += n
                 }
             } finally { channel.cancel() }
-            val bytes=ByteArray(size);var offset=0;chunks.forEach { it.copyInto(bytes,offset);offset+=it.size }
-            ResearchResponse(response.call.request.url.toString(),response.status.value,bytes.decodeToString(),response.headers.entries().associate { it.key.lowercase() to it.value.joinToString(",") })
+            ResearchResponse(response.call.request.url.toString(), response.status.value, bytes.decodeToString(0, size), response.headers.entries().associate { it.key.lowercase() to it.value.joinToString(",") })
         }
     }
 }

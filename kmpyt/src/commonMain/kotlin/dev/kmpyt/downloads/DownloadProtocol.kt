@@ -2,6 +2,9 @@ package dev.kmpyt.downloads
 
 /** HTTP representation checks shared by download transports on future platforms. */
 object DownloadProtocol {
+    private val CONTENT_RANGE = Regex("bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)", RegexOption.IGNORE_CASE)
+    private val UNSATISFIED_RANGE = Regex("bytes\\s+\\*/(\\d+)", RegexOption.IGNORE_CASE)
+
     data class ContentRange(val first: Long, val last: Long, val total: Long?)
 
     sealed interface ResponsePlan {
@@ -16,7 +19,7 @@ object DownloadProtocol {
             ?: lastModified?.trim()?.takeIf { it.isNotEmpty() }
 
     fun parseContentRange(value: String?): ContentRange? {
-        val match = Regex("bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)", RegexOption.IGNORE_CASE)
+        val match = CONTENT_RANGE
             .matchEntire(value?.trim() ?: return null) ?: return null
         val first = match.groupValues[1].toLongOrNull() ?: return null
         val last = match.groupValues[2].toLongOrNull() ?: return null
@@ -71,7 +74,7 @@ object DownloadProtocol {
                 ResponsePlan.Transfer(offset, range.total, append = offset > 0)
             }
             416 -> {
-                val total = Regex("bytes\\s+\\*/(\\d+)", RegexOption.IGNORE_CASE)
+                val total = UNSATISFIED_RANGE
                     .matchEntire(contentRange?.trim().orEmpty())?.groupValues?.get(1)?.toLongOrNull()
                 if (offset > 0 && total == offset && validatorsAgree(
                         oldEtag, oldLastModified, newEtag, newLastModified, requireResponseValidator = true,

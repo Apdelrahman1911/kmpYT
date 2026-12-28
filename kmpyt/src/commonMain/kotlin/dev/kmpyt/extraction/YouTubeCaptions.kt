@@ -31,6 +31,26 @@ object YouTubeCaptions {
     const val MAX_CUES = 20_000
     const val MAX_CUE_CHARACTERS = 16_384
     private const val MAX_TIME = 604_800_000L
+    private val TIMED_TEXT_ROOT = Regex("<(?:[A-Za-z_][\\w.-]*:)?(?:transcript|timedtext)(?:\\s|>)")
+    private val XML_DECLARATION = Regex("<!DOCTYPE|<!ENTITY", RegexOption.IGNORE_CASE)
+    private val TIMED_TEXT_FORMATS: Set<String?> = setOf(null, "3")
+    private val TIMED_TEXT_BODY_CHILDREN = setOf("p", "w")
+    private val APPEND_FLAGS = setOf("0", "1")
+    private val WEBVTT_HEADER = Regex("WEBVTT(?:[ \\t].*)?")
+    private val WEBVTT_NOTE = Regex("NOTE(?:$|[ \\t].*)")
+    private val WEBVTT_BLOCK_HEADERS = setOf("STYLE", "REGION")
+    private val WEBVTT_TIMING = Regex("^([^\\s]+)\\s+-->\\s+([^\\s]+)(?:[ \\t]+(.*))?$")
+    private val WEBVTT_TAG = Regex("<[^>]{0,1024}>")
+    private val HORIZONTAL_WHITESPACE = Regex("[ \\t\\r]+")
+    private val XML_NAME = Regex("[A-Za-z_][A-Za-z0-9_.:-]*")
+    private val WHITESPACE = Regex("\\s+")
+    private val TTML_TIMING_ATTRIBUTES = setOf("begin", "end", "dur")
+    private val XML_SPACE_VALUES = setOf("preserve", "default")
+    private val XML_ATTRIBUTE = Regex("\\s+([A-Za-z_][A-Za-z0-9_.:-]*)\\s*=\\s*(['\"])([\\s\\S]*?)\\2")
+    private val TTML_OFFSET_TIME = Regex("^(\\d+(?:\\.\\d+)?)(h|m|s|ms|f|t)$")
+    private val TTML_FRAME_TIME = Regex("^(\\d+):(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d+))?$")
+    private val DECIMAL_VALUE = Regex("\\d+(?:\\.\\d{1,9})?")
+    private val XML_CONTROL_CHARS = setOf(9, 10, 13)
 
     fun catalogue(player: JsonObject, responseUrl: String): YouTubeCaptionCatalogue? {
         val renderer = player.obj("captions")?.obj("playerCaptionsTracklistRenderer") ?: return null
@@ -70,7 +90,7 @@ object YouTubeCaptions {
         val content = body.removePrefix("\uFEFF").trimStart()
         val actual = format ?: when {
             content.startsWith("WEBVTT") -> YouTubeCaptionFormat.WEBVTT
-            content.startsWith("<") -> if (Regex("<(?:[A-Za-z_][\\w.-]*:)?(?:transcript|timedtext)(?:\\s|>)").containsMatchIn(content))
+            content.startsWith("<") -> if (TIMED_TEXT_ROOT.containsMatchIn(content))
                 YouTubeCaptionFormat.TIMEDTEXT else YouTubeCaptionFormat.TTML
             content.startsWith("{") -> YouTubeCaptionFormat.JSON3
             else -> throw YouTubeCaptionException("CAPTION_FORMAT_UNSUPPORTED")
@@ -91,7 +111,7 @@ object YouTubeCaptions {
 
     /** Public timedtext's legacy transcript (seconds) and srv3 paragraph/segment (milliseconds) forms. */
     private fun timedText(body: String): List<YouTubeCaptionCue> {
-        if (Regex("<!DOCTYPE|<!ENTITY", RegexOption.IGNORE_CASE).containsMatchIn(body))
+        if (XML_DECLARATION.containsMatchIn(body))
             throw YouTubeCaptionException("CAPTION_XML_DECLARATION_UNSUPPORTED")
         val root = ManifestXml.parse(body)
         if (root.name == "transcript") {
@@ -103,9 +123,9 @@ object YouTubeCaptions {
                 cue(start, start + duration, node.text)
             }
         }
-        require(root.name == "timedtext" && root.attributes["format"] in setOf(null, "3"))
+        require(root.name == "timedtext" && root.attributes["format"] in TIMED_TEXT_FORMATS)
         val container = requireNotNull(root.child("body"))
-        require(container.text.isBlank() && container.children.all { it.name in setOf("p", "w") })
+        require(container.text.isBlank() && container.children.all { it.name in TIMED_TEXT_BODY_CHILDREN })
         return container.all("p").map { node ->
             val start = requireNotNull(node.attributes["t"]).toLong()
             val duration = requireNotNull(node.attributes["d"]).toLong()
@@ -118,7 +138,7 @@ object YouTubeCaptions {
                 }
             }
             require(segments.size <= 4096)
-            val append = node.attributes["a"]?.also { require(it in setOf("0", "1")) }?.let { it == "1" }
+            val append = node.attributes["a"]?.also { require(it in APPEND_FLAGS) }?.let { it == "1" }
             val window = node.attributes["w"]?.toInt()?.also { require(it >= 0) }
             cue(start, start + duration, segments.joinToString("") { it.text }).copy(
                 segments = segments, append = append, windowId = window)
@@ -127,7 +147,7 @@ object YouTubeCaptions {
 
     private fun webVtt(body: String): List<YouTubeCaptionCue> {
         val lines = body.replace("\r\n", "\n").replace('\r', '\n').split('\n')
-        require(lines.first().matches(Regex("WEBVTT(?:[ \\t].*)?")))
+        require(lines.first().matches(WEBVTT_HEADER))
         val cues = mutableListOf<YouTubeCaptionCue>(); var i = 1
         while (i < lines.size && lines[i].isNotBlank()) {
             if (lines[i].startsWith("X-TIMESTAMP-MAP")) throw YouTubeCaptionException("CAPTION_TIMESTAMP_MAP_UNSUPPORTED")
@@ -135,17 +155,17 @@ object YouTubeCaptions {
         }
         while (i < lines.size) {
             if (lines[i].isBlank()) { i++; continue }
-            if (Regex("NOTE(?:$|[ \\t].*)").matches(lines[i]) || lines[i] in setOf("STYLE", "REGION")) {
+            if (WEBVTT_NOTE.matches(lines[i]) || lines[i] in WEBVTT_BLOCK_HEADERS) {
                 while (i < lines.size && lines[i].isNotBlank()) i++
                 continue
             }
             var id: String? = null
             if (!lines[i].contains("-->")) { id = lines[i++]; require(i < lines.size) }
-            val timing = Regex("^([^\\s]+)\\s+-->\\s+([^\\s]+)(?:[ \\t]+(.*))?$").matchEntire(lines[i++]) ?: error("Invalid cue timing")
+            val timing = WEBVTT_TIMING.matchEntire(lines[i++]) ?: error("Invalid cue timing")
             val start = clock(timing.groupValues[1]); val end = clock(timing.groupValues[2])
             val text = mutableListOf<String>()
             while (i < lines.size && lines[i].isNotBlank()) text += lines[i++]
-            val plain = entities(text.joinToString("\n").replace(Regex("<[^>]{0,1024}>"), ""), html = true)
+            val plain = entities(text.joinToString("\n").replace(WEBVTT_TAG, ""), html = true)
             cues += cue(start, end, plain, id, timing.groupValues[3].takeIf { it.isNotEmpty() })
             require(cues.size <= MAX_CUES)
         }
@@ -180,7 +200,7 @@ object YouTubeCaptions {
 
     private data class XmlFrame(val name: String, val start: Long, val end: Long?, val preserve: Boolean)
     private fun ttml(body: String): List<YouTubeCaptionCue> {
-        if (Regex("<!DOCTYPE|<!ENTITY", RegexOption.IGNORE_CASE).containsMatchIn(body)) throw YouTubeCaptionException("CAPTION_XML_DECLARATION_UNSUPPORTED")
+        if (XML_DECLARATION.containsMatchIn(body)) throw YouTubeCaptionException("CAPTION_XML_DECLARATION_UNSUPPORTED")
         val stack = mutableListOf<XmlFrame>(); val cues = mutableListOf<YouTubeCaptionCue>()
         var i = 0; var rootSeen = false; var frameRate: Double? = null; var tickRate: Double? = null
         var active: XmlFrame? = null; var activeId: String? = null; var text = StringBuilder()
@@ -209,7 +229,7 @@ object YouTubeCaptions {
                 require(frame.name == name)
                 if (name == "p") {
                     require(active == frame)
-                    val plain = if (frame.preserve) text.toString() else text.toString().split('\n').joinToString("\n") { it.replace(Regex("[ \\t\\r]+"), " ").trim() }.trim()
+                    val plain = if (frame.preserve) text.toString() else text.toString().split('\n').joinToString("\n") { it.replace(HORIZONTAL_WHITESPACE, " ").trim() }.trim()
                     cues += cue(frame.start, requireNotNull(frame.end), plain, activeId)
                     require(cues.size <= MAX_CUES); active = null; activeId = null; text = StringBuilder()
                 }
@@ -218,7 +238,7 @@ object YouTubeCaptions {
             val closed = tag.endsWith('/')
             val raw = if (closed) tag.dropLast(1).trimEnd() else tag
             val fullName = raw.takeWhile { !it.isWhitespace() }
-            require(Regex("[A-Za-z_][A-Za-z0-9_.:-]*").matches(fullName))
+            require(XML_NAME.matches(fullName))
             val name = fullName.substringAfter(':'); val attributes = attributes(raw.drop(fullName.length))
             if (!rootSeen) {
                 require(name == "tt"); rootSeen = true
@@ -227,7 +247,7 @@ object YouTubeCaptions {
                 if ("subFrameRate" in attributes) throw YouTubeCaptionException("CAPTION_TTML_SUBFRAMES_UNSUPPORTED")
                 frameRate = attributes["frameRate"]?.toDoubleOrNull()?.also { require(it.isFinite() && it in 1.0..240.0) }
                 attributes["frameRateMultiplier"]?.let { multiplier ->
-                    val parts = multiplier.trim().split(Regex("\\s+")); require(parts.size == 2)
+                    val parts = multiplier.trim().split(WHITESPACE); require(parts.size == 2)
                     val numerator = parts[0].toDouble(); val denominator = parts[1].toDouble()
                     require(numerator.isFinite() && denominator.isFinite() && numerator > 0 && denominator > 0)
                     frameRate = requireNotNull(frameRate) * numerator / denominator
@@ -238,10 +258,10 @@ object YouTubeCaptions {
             if (attributes["timeContainer"] == "seq") throw YouTubeCaptionException("CAPTION_TTML_SEQUENTIAL_TIMING_UNSUPPORTED")
             if (name == "br") {
                 require(closed && active != null)
-                if (listOf("begin", "end", "dur").any { it in attributes }) throw YouTubeCaptionException("CAPTION_TTML_TIMED_SPAN_UNSUPPORTED")
+                if (TTML_TIMING_ATTRIBUTES.any { it in attributes }) throw YouTubeCaptionException("CAPTION_TTML_TIMED_SPAN_UNSUPPORTED")
                 text.append('\n'); continue
             }
-            if (active != null && listOf("begin", "end", "dur").any { it in attributes }) throw YouTubeCaptionException("CAPTION_TTML_TIMED_SPAN_UNSUPPORTED")
+            if (active != null && TTML_TIMING_ATTRIBUTES.any { it in attributes }) throw YouTubeCaptionException("CAPTION_TTML_TIMED_SPAN_UNSUPPORTED")
             val parent = stack.lastOrNull()
             val start = (parent?.start ?: 0) + (attributes["begin"]?.let { time(it, frameRate, tickRate) } ?: 0)
             // TTML's explicit end, duration, and inherited container end all clip
@@ -249,7 +269,7 @@ object YouTubeCaptions {
             val stop = listOfNotNull(attributes["end"]?.let { (parent?.start ?: 0) + time(it, frameRate, tickRate) },
                 attributes["dur"]?.let { start + time(it, frameRate, tickRate) }, parent?.end).minOrNull()
             require(start in 0..MAX_TIME && (stop == null || stop in start + 1..MAX_TIME))
-            val preserve = attributes["space"]?.let { require(it in setOf("preserve", "default")); it == "preserve" } ?: parent?.preserve ?: false
+            val preserve = attributes["space"]?.let { require(it in XML_SPACE_VALUES); it == "preserve" } ?: parent?.preserve ?: false
             if (active != null && preserve != active.preserve) throw YouTubeCaptionException("CAPTION_TTML_SPAN_SPACE_UNSUPPORTED")
             val frame = XmlFrame(name, start, stop, preserve)
             if (name == "p") { require(active == null && stop != null && !closed); active = frame; activeId = attributes["id"] }
@@ -261,10 +281,9 @@ object YouTubeCaptions {
 
     private fun attributes(body: String): Map<String, String> {
         val result = mutableMapOf<String, String>(); var position = 0
-        val pattern = Regex("\\s+([A-Za-z_][A-Za-z0-9_.:-]*)\\s*=\\s*(['\"])([\\s\\S]*?)\\2")
         while (position < body.length) {
             if (body.substring(position).isBlank()) break
-            val match = pattern.find(body, position) ?: error("Invalid XML attribute")
+            val match = XML_ATTRIBUTE.find(body, position) ?: error("Invalid XML attribute")
             require(match.range.first == position)
             val name = match.groupValues[1].substringAfter(':')
             require(name !in result && result.size < 128)
@@ -274,7 +293,7 @@ object YouTubeCaptions {
     }
 
     private fun time(value: String, frameRate: Double?, tickRate: Double?): Long {
-        Regex("^(\\d+(?:\\.\\d+)?)(h|m|s|ms|f|t)$").matchEntire(value)?.let { match ->
+        TTML_OFFSET_TIME.matchEntire(value)?.let { match ->
             val amount = match.groupValues[1]
             return when (match.groupValues[2]) {
                 "h" -> decimal(amount, 3_600_000); "m" -> decimal(amount, 60_000)
@@ -286,7 +305,7 @@ object YouTubeCaptions {
                 }
             }
         }
-        Regex("^(\\d+):(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d+))?$").matchEntire(value)?.let { match ->
+        TTML_FRAME_TIME.matchEntire(value)?.let { match ->
             val rate = requireNotNull(frameRate)
             require(rate.isFinite() && rate > 0)
             val frames = match.groupValues[4].toLong()
@@ -306,7 +325,7 @@ object YouTubeCaptions {
     }
 
     private fun decimal(value: String, multiplier: Long): Long {
-        require(Regex("\\d+(?:\\.\\d{1,9})?").matches(value))
+        require(DECIMAL_VALUE.matches(value))
         val parts = value.split('.'); val whole = parts[0].toLong(); require(whole <= MAX_TIME / multiplier)
         val fraction = parts.getOrNull(1)?.let { digits -> var denominator = 1L; repeat(digits.length) { denominator *= 10 }; digits.toLong() * multiplier / denominator } ?: 0
         return (whole * multiplier + fraction).also { require(it <= MAX_TIME) }
@@ -333,7 +352,7 @@ object YouTubeCaptions {
             if (literal != null) result.append(literal) else {
                 if (html && !entity.startsWith('#')) { result.append(value.substring(i, end + 1)); i = end + 1; continue }
                 val number = if (entity.startsWith("#x", true)) entity.drop(2).toInt(16) else if (entity.startsWith('#')) entity.drop(1).toInt() else error("Unknown entity")
-                require(number in 1..0x10ffff && number !in 0xd800..0xdfff && (number >= 32 || number in listOf(9, 10, 13)))
+                require(number in 1..0x10ffff && number !in 0xd800..0xdfff && (number >= 32 || number in XML_CONTROL_CHARS))
                 if (number <= 0xffff) result.append(number.toChar()) else { val code = number - 0x10000; result.append((0xd800 + (code shr 10)).toChar()); result.append((0xdc00 + (code and 1023)).toChar()) }
             }
             i = end + 1
@@ -355,6 +374,15 @@ object YouTubeCaptions {
     }
 }
 
+private val SUPPORTED_CAPTION_MIME_TYPES = setOf(
+    "text/vtt",
+    "application/ttml+xml",
+    "application/json",
+    "text/xml",
+    "application/xml",
+    "text/plain",
+)
+
 /** Fetches only the actual metadata-supplied URL; redirects and response substitutions are explicit failures. */
 class YouTubeCaptionClient(private val transport: ResearchTransport,
     private val accessContract: (YouTubeCaptionTrack) -> Boolean = { false }) {
@@ -371,7 +399,7 @@ class YouTubeCaptionClient(private val transport: ResearchTransport,
         if (response.status !in 200..299) throw YouTubeCaptionException("CAPTION_HTTP_${response.status}")
         if (response.url != track.url) throw YouTubeCaptionException("CAPTION_RESPONSE_IDENTITY_MISMATCH")
         val mime = response.headers.entries.firstOrNull { it.key.equals("content-type", true) }?.value?.substringBefore(';')?.trim()?.lowercase()
-        if (!mime.isNullOrBlank() && mime !in setOf("text/vtt", "application/ttml+xml", "application/json", "text/xml", "application/xml", "text/plain"))
+        if (!mime.isNullOrBlank() && mime !in SUPPORTED_CAPTION_MIME_TYPES)
             throw YouTubeCaptionException("CAPTION_HTTP_TYPE_UNSUPPORTED")
         return YouTubeCaptions.parse(response.body, format)
     }

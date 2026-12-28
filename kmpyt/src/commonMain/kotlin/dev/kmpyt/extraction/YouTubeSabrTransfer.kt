@@ -556,12 +556,18 @@ class YouTubeSabrTransfer(client: HttpClient, private val limits: SabrTransferLi
 
     private fun buildRequest(source: YouTubeSabrSource, declared: List<YouTubeSabrSourceFormat>, state: SabrTransferCheckpoint,
         issuedMediaContext: ByteArray? = null): ByteArray {
-        val ranges = state.tracks.flatMap { track -> track.completedSegments.filter { !it.initialization && it.durationMs > 0 }.map { segment ->
-            // BufferedRange: FormatId1, start2/duration3 INT64, start/end segment4/5 INT32.
-            YouTubeProtobufWire.encode(listOf(sabrBytes(1, YouTubeSabrProtocol.encodeFormatId(track.formatId, limits.wire)),
-                sabrInt(2, segment.startTimeMs), sabrInt(3, segment.durationMs),
-                sabrInt(4, segment.sequence.toLong()), sabrInt(5, segment.sequence.toLong())), limits.wire)
-        } }
+        val ranges = state.tracks.flatMap { track ->
+            val segments = track.completedSegments.filter { !it.initialization && it.durationMs > 0 }
+            if (segments.isEmpty()) emptyList() else {
+                val encodedFormatId = YouTubeSabrProtocol.encodeFormatId(track.formatId, limits.wire)
+                segments.map { segment ->
+                    // BufferedRange: FormatId1, start2/duration3 INT64, start/end segment4/5 INT32.
+                    YouTubeProtobufWire.encode(listOf(sabrBytes(1, encodedFormatId),
+                        sabrInt(2, segment.startTimeMs), sabrInt(3, segment.durationMs),
+                        sabrInt(4, segment.sequence.toLong()), sabrInt(5, segment.sequence.toLong())), limits.wire)
+                }
+            }
+        }
         val endTimes = state.tracks.map { track ->
             var end = 0L
             for (segment in track.completedSegments.filter { !it.initialization }.sortedBy { it.startTimeMs }) {
@@ -572,9 +578,10 @@ class YouTubeSabrTransfer(client: HttpClient, private val limits: SabrTransferLi
         }
         val enabled = when { state.selectedAudio != null && state.selectedVideo != null -> SabrEnabledTrackTypes.VIDEO_AND_AUDIO
             state.selectedAudio != null -> SabrEnabledTrackTypes.AUDIO_ONLY; else -> SabrEnabledTrackTypes.VIDEO_ONLY }
-        val sending = state.contexts.filter { it.type in state.activeContextTypes }
-            .map { YouTubeSabrProtocol.encodeSabrContext(SabrContextValue(it.type, it.value), limits.wire) }
-        val unsent = state.contexts.filter { it.type !in state.activeContextTypes }.map { it.type }
+        val activeTypes = state.activeContextTypes.toSet()
+        val (activeContexts, inactiveContexts) = state.contexts.partition { it.type in activeTypes }
+        val sending = activeContexts.map { YouTubeSabrProtocol.encodeSabrContext(SabrContextValue(it.type, it.value), limits.wire) }
+        val unsent = inactiveContexts.map { it.type }
         return YouTubeSabrProtocol.encodeInitialRequest(SabrInitialRequest(source.ustreamerConfig,
             selectedFormatIds = state.receivedFormatIds, selectedAudioFormatIds = listOfNotNull(state.selectedAudio),
             selectedVideoFormatIds = listOfNotNull(state.selectedVideo), bufferedRanges = ranges,

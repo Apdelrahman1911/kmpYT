@@ -6,12 +6,15 @@ import kotlin.math.roundToLong
 /** Static single-period DASH: progressive BaseURL, SegmentList and bounded SegmentTemplate. */
 object DashParser : ManifestParser {
     private const val MAX_SEGMENTS = 4096
+    private val PRESENTATION_TYPES: Set<String?> = setOf(null, "static")
+    private val TEMPLATE_PLACEHOLDER = Regex("\\$(RepresentationID|Bandwidth|Number|Time)(%0([1-9][0-9]?)d)?\\$")
+    private val ISO_DURATION = Regex("P(?:(\\d+(?:\\.\\d+)?)D)?(?:T(?:(\\d+(?:\\.\\d+)?)H)?(?:(\\d+(?:\\.\\d+)?)M)?(?:(\\d+(?:\\.\\d+)?)S)?)?")
 
     override fun parse(url: String, body: String): ManifestResult = try {
         val mpd = ManifestXml.parse(body)
         require(mpd.name == "MPD") { "Not a DASH MPD" }
         require(mpd.attributes["type"].orEmpty() != "dynamic") { "Live DASH is unsupported" }
-        require(mpd.attributes["type"] in setOf(null, "static")) { "Unknown DASH presentation type" }
+        require(mpd.attributes["type"] in PRESENTATION_TYPES) { "Unknown DASH presentation type" }
         fun inspect(node: ManifestNode) {
             require(node.name != "ContentProtection") { "Encrypted DASH is unsupported" }
             node.children.forEach(::inspect)
@@ -155,7 +158,7 @@ object DashParser : ManifestParser {
 
     private fun substitute(pattern: String, id: String, bandwidth: Long?, number: Long, time: Long): String {
         val escaped = pattern.replace("\$\$", "\u0000")
-        val replaced = Regex("\\$(RepresentationID|Bandwidth|Number|Time)(%0([1-9][0-9]?)d)?\\$").replace(escaped) { match ->
+        val replaced = TEMPLATE_PLACEHOLDER.replace(escaped) { match ->
             val value = when (match.groupValues[1]) { "RepresentationID" -> id; "Bandwidth" -> requireNotNull(bandwidth) { "DASH template requires bandwidth" }.toString(); "Number" -> number.toString(); else -> time.toString() }
             val width = match.groupValues[3].takeIf(String::isNotEmpty)?.toInt()
             require(width == null || (width <= 20 && match.groupValues[1] != "RepresentationID")) { "Unsupported DASH template formatting" }
@@ -175,7 +178,7 @@ object DashParser : ManifestParser {
         return start to (end - start + 1)
     }
     private fun isoDuration(text: String): Long {
-        val match = Regex("P(?:(\\d+(?:\\.\\d+)?)D)?(?:T(?:(\\d+(?:\\.\\d+)?)H)?(?:(\\d+(?:\\.\\d+)?)M)?(?:(\\d+(?:\\.\\d+)?)S)?)?").matchEntire(text)
+        val match = ISO_DURATION.matchEntire(text)
             ?: errorArgument("Unsupported DASH duration")
         val values = (1..4).map { match.groupValues[it].toDoubleOrNull() ?: 0.0 }
         val seconds = values[0] * 86400 + values[1] * 3600 + values[2] * 60 + values[3]

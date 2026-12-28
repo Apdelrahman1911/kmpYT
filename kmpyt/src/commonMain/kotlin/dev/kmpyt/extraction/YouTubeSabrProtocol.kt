@@ -305,16 +305,31 @@ enum class SabrUmpPartKind(val type: Int) {
     MEDIA_HEADER(20), MEDIA_DATA(21), MEDIA_END(22), NEXT_REQUEST_POLICY(35),
     FORMAT_INITIALIZATION_METADATA(42), REDIRECT(43), ERROR(44), SABR_CONTEXT_UPDATE(57),
     STREAM_PROTECTION_STATUS(58), SABR_CONTEXT_SENDING_POLICY(59), SNACKBAR_MESSAGE(67), UNKNOWN(-1);
-    companion object { fun fromType(type: Int) = entries.firstOrNull { it.type == type } ?: UNKNOWN }
+    companion object {
+        fun fromType(type: Int): SabrUmpPartKind = when (type) {
+            20 -> MEDIA_HEADER
+            21 -> MEDIA_DATA
+            22 -> MEDIA_END
+            35 -> NEXT_REQUEST_POLICY
+            42 -> FORMAT_INITIALIZATION_METADATA
+            43 -> REDIRECT
+            44 -> ERROR
+            57 -> SABR_CONTEXT_UPDATE
+            58 -> STREAM_PROTECTION_STATUS
+            59 -> SABR_CONTEXT_SENDING_POLICY
+            67 -> SNACKBAR_MESSAGE
+            else -> UNKNOWN
+        }
+    }
 }
 
 class SabrUmpPart(val type: Int, val payload: ByteArray) {
-    val kind: SabrUmpPartKind get() = SabrUmpPartKind.fromType(type)
+    val kind: SabrUmpPartKind = SabrUmpPartKind.fromType(type)
     fun mediaHeader(limits: SabrWireLimits = SabrWireLimits()): SabrUmpMediaHeader? =
         if (kind == SabrUmpPartKind.MEDIA_HEADER) YouTubeSabrProtocol.decodeMediaHeader(payload, limits) else null
     /** Data/end bodies prefix their bytes with an unsigned one-byte header identifier. */
     fun mediaHeaderId(): Int? {
-        if (kind !in setOf(SabrUmpPartKind.MEDIA_DATA, SabrUmpPartKind.MEDIA_END)) return null
+        if (kind != SabrUmpPartKind.MEDIA_DATA && kind != SabrUmpPartKind.MEDIA_END) return null
         require(payload.isNotEmpty()) { "UMP media data/end part has no header identifier" }
         return payload[0].toInt() and 255
     }

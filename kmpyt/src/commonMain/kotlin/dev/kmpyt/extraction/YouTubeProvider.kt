@@ -122,16 +122,19 @@ class YouTubeProvider(private val transforms: YouTubeUrlTransforms? = null,
             val sabrConfig = player.obj("playerConfig")?.obj("mediaCommonConfig")?.obj("mediaUstreamerRequestConfig")?.text("videoPlaybackUstreamerConfig")
             var sabrEndpoint = stream?.text("serverAbrStreamingUrl")?.let { validMediaUrl(context.responseUrl, it) }
             var sabrReady = sabrEndpoint != null && sabrClientInfo != null && sabrConfig != null && restriction == null && !responseDrm
-            if (sabrReady && Url(requireNotNull(sabrEndpoint)).parameters["n"] != null) {
-                try {
-                    val endpoint = requireNotNull(sabrEndpoint)
-                    require(Url(endpoint).parameters.getAll("n")?.size == 1 && transforms?.throttlingAvailable == true)
-                    sabrEndpoint = YouTubeUrlAssembly.replaceParameter(endpoint, "n", transforms.throttling(requireNotNull(Url(endpoint).parameters["n"])))
-                    diagnostic("SABR_THROTTLING_PARAMETER_RESOLVED", "Executed the complete player n transform on the actual shared SABR endpoint. Server acceptance remains a separate transfer check.")
-                } catch (cancelled: CancellationException) { throw cancelled
-                } catch (_: Exception) {
-                    sabrReady = false
-                    diagnostic("SABR_THROTTLING_PARAMETER_UNRESOLVED", "The actual SABR endpoint requires a player n transformation that could not execute. No substitute value was generated.")
+            if (sabrReady) {
+                val endpoint = requireNotNull(sabrEndpoint)
+                val nValues = Url(endpoint).parameters.getAll("n").orEmpty()
+                if (nValues.isNotEmpty()) {
+                    try {
+                        require(nValues.size == 1 && transforms?.throttlingAvailable == true)
+                        sabrEndpoint = YouTubeUrlAssembly.replaceParameter(endpoint, "n", transforms.throttling(nValues.first()))
+                        diagnostic("SABR_THROTTLING_PARAMETER_RESOLVED", "Executed the complete player n transform on the actual shared SABR endpoint. Server acceptance remains a separate transfer check.")
+                    } catch (cancelled: CancellationException) { throw cancelled
+                    } catch (_: Exception) {
+                        sabrReady = false
+                        diagnostic("SABR_THROTTLING_PARAMETER_UNRESOLVED", "The actual SABR endpoint requires a player n transformation that could not execute. No substitute value was generated.")
+                    }
                 }
             }
             val relativeExpiry = stream?.number("expiresInSeconds")?.takeIf { it >= 0 && context.nowEpochMs > 0 && it <= (Long.MAX_VALUE - context.nowEpochMs) / 1000 }
@@ -193,16 +196,19 @@ class YouTubeProvider(private val transforms: YouTubeUrlTransforms? = null,
                             "The player supplies this format descriptor without a resource URL and supplies a SABR pointer. Association with SABR is inferred; SABR/UMP runtime transport is unsupported."
                         else "The player supplies this format descriptor without a usable resource URL. Its transfer mechanism cannot be established from this response."
                     }
-                    if (url != null && sabrResource == null && Url(url).parameters["n"] != null && restriction == null) {
-                        try {
-                            require(Url(url).parameters.getAll("n")?.size == 1 && transforms?.throttlingAvailable == true)
-                            url = YouTubeUrlAssembly.replaceParameter(url, "n", transforms.throttling(requireNotNull(Url(url).parameters["n"])))
-                            diagnostic("THROTTLING_PARAMETER_RESOLVED", "The supplied n parameter was processed by a complete supported player program; media-server acceptance is tested separately.")
-                        } catch (cancelled: CancellationException) { throw cancelled
-                        } catch (_: Exception) {
-                            val reason = "Contains player throttling parameter n without a complete supported player-JavaScript transform."
-                            unavailable = unavailable ?: reason
-                            diagnostic("THROTTLING_PARAMETER_UNRESOLVED", reason)
+                    if (url != null && sabrResource == null && restriction == null) {
+                        val nValues = Url(url).parameters.getAll("n").orEmpty()
+                        if (nValues.isNotEmpty()) {
+                            try {
+                                require(nValues.size == 1 && transforms?.throttlingAvailable == true)
+                                url = YouTubeUrlAssembly.replaceParameter(url, "n", transforms.throttling(nValues.first()))
+                                diagnostic("THROTTLING_PARAMETER_RESOLVED", "The supplied n parameter was processed by a complete supported player program; media-server acceptance is tested separately.")
+                            } catch (cancelled: CancellationException) { throw cancelled
+                            } catch (_: Exception) {
+                                val reason = "Contains player throttling parameter n without a complete supported player-JavaScript transform."
+                                unavailable = unavailable ?: reason
+                                diagnostic("THROTTLING_PARAMETER_UNRESOLVED", reason)
+                            }
                         }
                     }
                     if (responseDrm || !format.array("drmFamilies").isNullOrEmpty() || !format.array("licenseInfos").isNullOrEmpty() || format["isDrm"] == JsonPrimitive(true)) {
@@ -266,16 +272,20 @@ class YouTubeProvider(private val transforms: YouTubeUrlTransforms? = null,
                     diagnostic("MANIFEST_URL_INVALID", "A $transport manifest pointer is not a usable HTTP(S) URL.")
                     return
                 }
-                var unresolvedN = Url(url).parameters["n"] != null
-                if (restriction == null && transforms?.throttlingAvailable == true && unresolvedN) {
-                    try {
-                        require(Url(url).parameters.getAll("n")?.size == 1)
-                        url = YouTubeUrlAssembly.replaceParameter(url, "n", transforms.throttling(requireNotNull(Url(url).parameters["n"])))
-                        unresolvedN = false
-                        diagnostic("MANIFEST_THROTTLING_PARAMETER_RESOLVED", "The supplied manifest n parameter was processed with a complete supported player program.")
-                    } catch (cancelled: CancellationException) { throw cancelled
-                    } catch (_: Exception) {
-                        // Keep the original pointer unavailable; an execution failure is not success.
+                var unresolvedN = false
+                if (restriction == null) {
+                    val nValues = Url(url).parameters.getAll("n").orEmpty()
+                    unresolvedN = nValues.isNotEmpty()
+                    if (transforms?.throttlingAvailable == true && unresolvedN) {
+                        try {
+                            require(nValues.size == 1)
+                            url = YouTubeUrlAssembly.replaceParameter(url, "n", transforms.throttling(nValues.first()))
+                            unresolvedN = false
+                            diagnostic("MANIFEST_THROTTLING_PARAMETER_RESOLVED", "The supplied manifest n parameter was processed with a complete supported player program.")
+                        } catch (cancelled: CancellationException) { throw cancelled
+                        } catch (_: Exception) {
+                            // Keep the original pointer unavailable; an execution failure is not success.
+                        }
                     }
                 }
                 val expiry = explicitExpiry(url) ?: relativeExpiry

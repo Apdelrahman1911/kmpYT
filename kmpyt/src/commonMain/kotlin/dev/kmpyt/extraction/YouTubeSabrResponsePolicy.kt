@@ -51,6 +51,8 @@ enum class SabrTransferFailureStage {
     HTTP_REQUEST, RESPONSE_HEADERS, BODY_READ, UMP_PARSE, RESPONSE_FINALIZE, MEDIA_COMMIT, CALLBACK,
 }
 
+private val FAILURE_FRAME_PATTERN = Regex("[A-Za-z0-9_.$<>]+")
+
 /** A bounded, redacted receipt for one physical HTTP response, including late SPS records. */
 data class SabrTransferResponseDiagnostic(
     val requestNumber: Int,
@@ -78,7 +80,7 @@ data class SabrTransferResponseDiagnostic(
 ) {
     init {
         require(failureFrames.size <= 8 && failureFrames.all {
-            it.length in 1..256 && '.' in it && it.matches(Regex("[A-Za-z0-9_.$<>]+"))
+            it.length in 1..256 && '.' in it && it.matches(FAILURE_FRAME_PATTERN)
         }) { "Failure frames must contain bounded class.method names only" }
     }
     override fun toString() = "SabrTransferResponseDiagnostic(request=$requestNumber,httpStatus=$httpStatus,receivedBytes=$receivedBytes,completeFraming=$completeFraming,mediaBytes=$mediaPayloadBytes,committedBytes=$committedBytes,ignoredMediaBytes=$ignoredMediaPayloadBytes,ignoredMediaPackets=$ignoredMediaPacketCount,protectionStatuses=$protectionStatuses,missingStatus=$protectionRecordWithoutStatus,serverErrors=$serverErrorCodes,action=$action,code=$code,integrityCode=$integrityCode,transportFailureType=$transportFailureType,failureStage=$failureStage,failureFrames=$failureFrames,mediaHeaderCount=$mediaHeaderCount,mediaHeaders=$mediaHeaders,payloads=redacted)"

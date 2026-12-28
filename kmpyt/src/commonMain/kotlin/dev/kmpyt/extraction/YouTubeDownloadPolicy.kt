@@ -5,8 +5,10 @@ import io.ktor.http.Url
 /** Binds YouTube transfers to the inspected video, for any supported video URL. */
 object YouTubeDownloadPolicy {
     const val DENIED_MESSAGE = "Use a supported YouTube video link and a download plan matching that video."
+    private val YOUTUBE_HOSTS = listOf("youtube.com", "youtube-nocookie.com", "youtu.be", "googlevideo.com", "youtubei.googleapis.com")
+    private val provider = YouTubeProvider()
 
-    fun videoId(input: String): String? = YouTubeProvider().normalize(input)?.let { Url(it).parameters["v"] }
+    fun videoId(input: String): String? = provider.normalize(input)?.let { Url(it).parameters["v"] }
     fun isSupportedSource(input: String): Boolean = videoId(input) != null
 
     private fun requireSourceIdentity(input: String, mediaId: String?): String {
@@ -26,13 +28,20 @@ object YouTubeDownloadPolicy {
     }
 
     fun requirePlan(plan: PlannedDownload) {
-        val sourceIsYouTube = isYouTubeResource(plan.inspectionUrl)
-        if (sourceIsYouTube) requireSourceIdentity(plan.inspectionUrl, plan.mediaId)
+        val validatedSourceId = if (isYouTubeResource(plan.inspectionUrl)) {
+            requireSourceIdentity(plan.inspectionUrl, plan.mediaId)
+        } else null
         listOfNotNull(plan.primary, plan.audio).forEach { representation ->
-            representation.url?.let { requireResource(it, plan.inspectionUrl, plan.mediaId) }
-            representation.initialization?.let { requireResource(it.url, plan.inspectionUrl, plan.mediaId) }
-            representation.segments.forEach { requireResource(it.url, plan.inspectionUrl, plan.mediaId) }
+            representation.url?.let { requirePlanResource(it, plan.inspectionUrl, plan.mediaId, validatedSourceId) }
+            representation.initialization?.let { requirePlanResource(it.url, plan.inspectionUrl, plan.mediaId, validatedSourceId) }
+            representation.segments.forEach { requirePlanResource(it.url, plan.inspectionUrl, plan.mediaId, validatedSourceId) }
         }
+    }
+
+    private fun requirePlanResource(url: String, inspectionUrl: String, mediaId: String?, validatedSourceId: String?) {
+        if (!isYouTubeResource(url)) return
+        val sourceId = validatedSourceId ?: requireSourceIdentity(inspectionUrl, mediaId)
+        videoId(url)?.let { require(it == sourceId) { DENIED_MESSAGE } }
     }
 
     /** Called for every actual destination, including native HTTP redirects. */
@@ -45,7 +54,6 @@ object YouTubeDownloadPolicy {
 
     fun isYouTubeResource(url: String): Boolean = runCatching {
         val host = Url(url).host.lowercase().trimEnd('.')
-        listOf("youtube.com", "youtube-nocookie.com", "youtu.be", "googlevideo.com", "youtubei.googleapis.com")
-            .any { host == it || host.endsWith(".$it") }
+        YOUTUBE_HOSTS.any { host == it || host.endsWith(".$it") }
     }.getOrDefault(false)
 }

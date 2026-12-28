@@ -243,13 +243,13 @@ class ContextYouTubePlayerProgramCompiler(
             val first = source[position++]
             var kind = Kind.SYMBOL
             var value = SINGLE_CHAR_TOKENS.getOrNull(first.code) ?: first.toString()
-            if (first in "\"'`") {
+            if (first == '"' || first == '\'' || first == '`') {
                 val text = StringBuilder(); var closed = false; var overflow = false
                 while (position < source.length) {
                     var c = source[position++]
                     if (c == first) { closed = true; break }
-                    require(first == '`' || c !in "\r\n")
-                    require(first != '`' || !(c == '$' && source.getOrNull(position) == '{'))
+                    require(first == '`' || (c != '\r' && c != '\n'))
+                    require(first != '`' || !(c == '$' && position < source.length && source[position] == '{'))
                     if (c == '\\') {
                         require(position < source.length); c = source[position++]
                         c = when (c) {
@@ -260,7 +260,7 @@ class ContextYouTubePlayerProgramCompiler(
                                 val decoded = requireNotNull(source.substring(position, position + length).toIntOrNull(16)).toChar()
                                 position += length; decoded
                             }
-                            '\n', '\r' -> { if (c == '\r' && source.getOrNull(position) == '\n') position++; continue }
+                            '\n', '\r' -> { if (c == '\r' && position < source.length && source[position] == '\n') position++; continue }
                             else -> c
                         }
                     }
@@ -269,27 +269,35 @@ class ContextYouTubePlayerProgramCompiler(
                 require(closed)
                 kind = if (first == '`') Kind.OPAQUE else Kind.STRING
                 value = if (overflow) "<long-literal>" else text.toString()
-            } else if (first.isLetter() || first in "_$") {
-                while (source.getOrNull(position)?.let { it.isLetterOrDigit() || it in "_$" } == true) position++
+            } else if (first.isLetter() || first == '_' || first == '$') {
+                while (position < source.length) {
+                    val c = source[position]
+                    if (!c.isLetterOrDigit() && c != '_' && c != '$') break
+                    position++
+                }
                 kind = Kind.IDENTIFIER; value = if (position - start <= 128) source.substring(start, position) else "<long-identifier>"
             } else if (first.isDigit()) {
-                while (source.getOrNull(position)?.let { it.isLetterOrDigit() || it == '.' } == true) position++
+                while (position < source.length) {
+                    val c = source[position]
+                    if (!c.isLetterOrDigit() && c != '.') break
+                    position++
+                }
                 kind = Kind.NUMBER; value = if (position - start <= 128) source.substring(start, position) else "<long-number>"
             } else if (first == '/' && previous in REGEX_PREFIX) {
                 var escaped = false; var characterClass = false; var closed = false
                 while (position < source.length) {
                     val c = source[position++]
-                    require(c !in "\r\n")
+                    require(c != '\r' && c != '\n')
                     if (escaped) { escaped = false; continue }
                     if (c == '\\') { escaped = true; continue }
                     if (c == '[') characterClass = true else if (c == ']') characterClass = false
                     if (c == '/' && !characterClass) { closed = true; break }
                 }
                 require(closed)
-                while (source.getOrNull(position)?.isLetter() == true) position++
+                while (position < source.length && source[position].isLetter()) position++
                 kind = Kind.OPAQUE; value = "<regex>"
             } else {
-                val pair = PAIRS[first]?.get(source.getOrNull(position))
+                val pair = if (position < source.length) PAIRS[first]?.get(source[position]) else null
                 if (pair != null) { value = pair; position++ }
             }
             previous = value

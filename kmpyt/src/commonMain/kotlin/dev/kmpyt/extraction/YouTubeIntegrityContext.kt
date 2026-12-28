@@ -324,19 +324,26 @@ class AuthorizedHttpYouTubeIntegrityIssuer(client: HttpClient, override val id: 
                     if (length < 0 || length > maxResponseBytes) fail(YouTubeIntegrityError.INVALID_CONTEXT)
                 }
                 val channel = response.bodyAsChannel()
-                val output = ByteArray(maxResponseBytes)
+                var output = ByteArray(minOf(8_192, maxResponseBytes))
                 var received = 0
-                val buffer = ByteArray(8_192)
                 try {
                     while (true) {
-                        val count = channel.readAvailable(buffer)
+                        if (received == maxResponseBytes) {
+                            val probe = ByteArray(1)
+                            val extra = channel.readAvailable(probe, 0, 1)
+                            if (extra < 0) break
+                            if (extra > 0) fail(YouTubeIntegrityError.INVALID_CONTEXT)
+                            continue
+                        }
+                        if (received == output.size) {
+                            output = output.copyOf(minOf(maxResponseBytes, output.size * 2))
+                        }
+                        val count = channel.readAvailable(output, received, output.size - received)
                         if (count < 0) break
-                        if (count == 0) continue
-                        if (count > maxResponseBytes - received) fail(YouTubeIntegrityError.INVALID_CONTEXT)
-                        buffer.copyInto(output, received, 0, count); received += count
+                        received += count
                     }
                 } finally { channel.cancel() }
-                val payload = json.parseToJsonElement(output.copyOf(received).decodeToString(throwOnInvalidSequence = true)) as? JsonObject
+                val payload = json.parseToJsonElement(output.decodeToString(0, received, throwOnInvalidSequence = true)) as? JsonObject
                     ?: fail(YouTubeIntegrityError.INVALID_CONTEXT)
                 fun string(name: String): String? = (payload[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
                 fun timestamp(name: String): Long? {

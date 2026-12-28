@@ -4,7 +4,7 @@ import dev.kmpyt.YouTubePlaybackEndpoint
 
 /** A small in-memory resource served beside the media endpoints (an HLS playlist). */
 internal class PlaybackHttpDocument(val url: String, val mimeType: String, val body: ByteArray) {
-    init { require(Regex("http://127\\.0\\.0\\.1:[0-9]{1,5}/[0-9a-f]{64}/[a-z]+\\.m3u8").matches(url) && body.isNotEmpty()) }
+    init { require(DOCUMENT_URL.matches(url) && body.isNotEmpty()) }
 }
 
 internal data class PlaybackHttpResponse(
@@ -29,7 +29,7 @@ internal data class PlaybackHttpResponse(
         append("Content-Length: ${this@PlaybackHttpResponse.length}\r\n")
         if (status == 405) append("Allow: GET, HEAD\r\n")
         totalBytes?.let { total ->
-            if (status in setOf(200, 206)) append("Content-Type: $mimeType\r\nAccept-Ranges: bytes\r\n")
+            if (status == 200 || status == 206) append("Content-Type: $mimeType\r\nAccept-Ranges: bytes\r\n")
             if (status == 206) append("Content-Range: bytes $offset-${offset + this@PlaybackHttpResponse.length - 1}/$total\r\n")
             if (status == 416) append("Content-Range: bytes */$total\r\n")
         }
@@ -49,13 +49,13 @@ internal object PlaybackHttpProtocol {
         val lines = header.dropLast(4).split("\r\n")
         if (lines.size !in 1..65 || lines.any { '\r' in it || '\n' in it }) return PlaybackHttpResponse(400)
         val request = lines.first().split(' ')
-        if (request.size != 3 || request[2] !in setOf("HTTP/1.0", "HTTP/1.1")) return PlaybackHttpResponse(400)
+        if (request.size != 3 || (request[2] != "HTTP/1.0" && request[2] != "HTTP/1.1")) return PlaybackHttpResponse(400)
         val method = request[0]
-        if (method !in setOf("GET", "HEAD")) return PlaybackHttpResponse(405)
+        if (method != "GET" && method != "HEAD") return PlaybackHttpResponse(405)
         val fields = mutableMapOf<String, String>()
         for (line in lines.drop(1)) {
             val name = line.substringBefore(':')
-            if (':' !in line || !Regex("[!#$%&'*+.^_`|~0-9A-Za-z-]+").matches(name)) return PlaybackHttpResponse(400)
+            if (':' !in line || !HEADER_NAME.matches(name)) return PlaybackHttpResponse(400)
             val key = name.lowercase()
             if (key in fields) return PlaybackHttpResponse(400)
             fields[key] = line.substringAfter(':').trim()
@@ -74,7 +74,7 @@ internal object PlaybackHttpProtocol {
         val total = document?.body?.size?.toLong() ?: checkNotNull(endpoint).lengthBytes
         val range = fields["range"].takeIf { method == "GET" && "if-range" !in fields }
             ?: return reply(200, length = total, sendBody = method == "GET")
-        val match = Regex("bytes=([0-9]*)-([0-9]*)").matchEntire(range) ?: return reply(416)
+        val match = BYTE_RANGE.matchEntire(range) ?: return reply(416)
         val startText = match.groupValues[1]
         val endText = match.groupValues[2]
         val start: Long
@@ -91,3 +91,7 @@ internal object PlaybackHttpProtocol {
         return reply(206, start, end - start + 1, sendBody = true)
     }
 }
+
+private val DOCUMENT_URL = Regex("http://127\\.0\\.0\\.1:[0-9]{1,5}/[0-9a-f]{64}/[a-z]+\\.m3u8")
+private val HEADER_NAME = Regex("[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+private val BYTE_RANGE = Regex("bytes=([0-9]*)-([0-9]*)")
