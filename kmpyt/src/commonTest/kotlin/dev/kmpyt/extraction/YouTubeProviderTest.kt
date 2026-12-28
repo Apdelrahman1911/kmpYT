@@ -165,6 +165,15 @@ class YouTubeProviderTest {
         assertTrue(result.diagnostics.any { it.code == "AUTHORIZATION_REQUIRED" })
     }
 
+    @Test fun emitsTerminalErrorDiagnosticOnlyForErrorPlayabilityStatus() {
+        val errorResult = provider.parse(context, """{"playabilityStatus":{"status":"ERROR","reason":"Video unavailable"}}""")
+        assertTrue(errorResult.diagnostics.any { it.code == "PLAYER_UNAVAILABLE" })
+        assertTrue(errorResult.diagnostics.any { it.code == "PLAYER_TERMINAL_ERROR" })
+        val unplayableResult = provider.parse(context, """{"playabilityStatus":{"status":"UNPLAYABLE","reason":"Temporarily unavailable"}}""")
+        assertTrue(unplayableResult.diagnostics.any { it.code == "PLAYER_UNAVAILABLE" })
+        assertTrue(unplayableResult.diagnostics.none { it.code == "PLAYER_TERMINAL_ERROR" })
+    }
+
     @Test fun blocksDeclaredDrm() {
         val result = provider.parse(context, """{"videoDetails":{"videoId":"ABCDEFGHIJK"},"streamingData":{"adaptiveFormats":[{"itag":137,"url":"/encrypted.mp4","mimeType":"video/mp4","drmFamilies":["WIDEVINE"]}]}}""")
         assertFalse(result.media.single().representations.single().selectable)

@@ -2,6 +2,8 @@ package dev.kmpyt.extraction
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import kotlin.test.*
 
 /** Unit fixtures verify parser/orchestration boundaries; they are not live compatibility claims. */
@@ -93,6 +95,38 @@ class YouTubeInspectionResolverTest {
         assertTrue(report.media.isEmpty())
         assertTrue(report.diagnostics.any { it.code == "METADATA_UNAVAILABLE" })
         assertEquals(2, transport.requests.size)
+    }
+
+    @Test fun terminalErrorPlayabilitySkipsOEmbedAndClientFallback() = runTest {
+        val config = """{"INNERTUBE_CLIENT_NAME":"WEB","INNERTUBE_CLIENT_VERSION":"owned-web-1","INNERTUBE_CONTEXT_CLIENT_NAME":1,"INNERTUBE_API_KEY":"fixture-key","INNERTUBE_CONTEXT":{"client":{"clientName":"WEB","clientVersion":"owned-web-1","visitorData":"fixture-visitor"}}}"""
+        val watchPage = """<script>ytcfg.set($config);var ytInitialPlayerResponse={"playabilityStatus":{"status":"ERROR","reason":"Video unavailable"}};</script>"""
+        val transport = RecordingTransport { request ->
+            if (request.stage == "youtube-watch") ResearchResponse(request.url, 200, watchPage)
+            else error("Terminal ERROR must skip client fallback and oEmbed: ${request.stage}")
+        }
+        val report = YouTubeInspectionResolver(transport, usePublicPlayerClients = true).inspect(canonical)
+        assertEquals(listOf("youtube-watch"), transport.requests.map { it.stage })
+        assertTrue(report.diagnostics.any { it.code == "PLAYER_UNAVAILABLE" })
+        assertTrue(report.diagnostics.any { it.code == "PLAYER_TERMINAL_ERROR" })
+    }
+
+    @Test fun completePlayerMetadataSkipsRedundantHtmlMetadataScan() = runTest {
+        val player = """{"videoDetails":{"videoId":"ABCDEFGHIJK","title":"Owned video","author":"Owner","lengthSeconds":"12","thumbnail":{"thumbnails":[{"url":"$thumbnail"}]}},"playabilityStatus":{"status":"OK"}}"""
+        val page = """<meta property="og:title" content="HTML title"><script>var ytInitialPlayerResponse = $player;</script>"""
+        val transport = RecordingTransport { ResearchResponse(it.url, 200, page) }
+        val report = YouTubeInspectionResolver(transport).inspect(canonical)
+        assertEquals("Owned video", report.media.single().title)
+        assertEquals("Owner", report.media.single().artist)
+        assertEquals(12_000L, report.media.single().durationMs)
+        assertEquals(thumbnail, report.media.single().thumbnailUrl)
+        assertTrue(report.diagnostics.none { it.code == "PUBLIC_HTML_METADATA" })
+        assertEquals(1, transport.requests.size)
+
+        val partialPlayer = """{"videoDetails":{"videoId":"ABCDEFGHIJK","title":"Owned video","lengthSeconds":"12","thumbnail":{"thumbnails":[{"url":"$thumbnail"}]}},"playabilityStatus":{"status":"OK"}}"""
+        val partialPage = """<meta name="author" content="HTML Author"><script>var ytInitialPlayerResponse = $partialPlayer;</script>"""
+        val partialReport = YouTubeInspectionResolver(RecordingTransport { ResearchResponse(it.url, 200, partialPage) }).inspect(canonical)
+        assertEquals("HTML Author", partialReport.media.single().artist)
+        assertTrue(partialReport.diagnostics.any { it.code == "PUBLIC_HTML_METADATA" })
     }
 
     @Test fun failuresAreRedactedAndCancellationIsPropagated() = runTest {
@@ -232,5 +266,170 @@ class YouTubeInspectionResolverTest {
         assertEquals(2, formats.map { it.id }.distinct().size)
         assertEquals(listOf(100L, 101L), formats.map { it.sizeBytes })
         assertTrue(formats.all { it.url == null && !it.selectable && it.audioTrackId == null })
+    }
+
+    private fun observedConfig(visitorData: String, sts: Long = 20123) =
+        """{"INNERTUBE_CLIENT_NAME":"WEB","INNERTUBE_CLIENT_VERSION":"owned-web-1","INNERTUBE_CONTEXT_CLIENT_NAME":1,"INNERTUBE_API_KEY":"fixture-key","STS":$sts,"INNERTUBE_CONTEXT":{"client":{"clientName":"WEB","clientVersion":"owned-web-1","hl":"en","visitorData":"$visitorData"}}}"""
+
+    private fun directPlayerJson(videoId: String, title: String) =
+        """{"videoDetails":{"videoId":"$videoId","title":"$title","author":"Owner","lengthSeconds":"15","thumbnail":{"thumbnails":[{"url":"https://i.ytimg.com/vi/$videoId/hqdefault.jpg"}]}},"playabilityStatus":{"status":"OK"},"streamingData":{"formats":[{"itag":18,"url":"https://owned.test/$videoId.mp4","mimeType":"video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"","width":640,"height":360}]}}"""
+
+    @Test fun watchFailureReusesCachedObservedContractForPublicClientExtraction() = runTest {
+        val secondId = "ZYXWVUTSRQP"
+        val secondCanonical = "https://www.youtube.com/watch?v=$secondId"
+        var watchCalls = 0
+        val transport = RecordingTransport { request ->
+            when (request.stage) {
+                "youtube-watch" -> {
+                    watchCalls++
+                    if (watchCalls == 1) ResearchResponse(request.url, 200,
+                        """<script>ytcfg.set(${observedConfig("cached-visitor-1", 20456)});var ytInitialPlayerResponse=${directPlayerJson("ABCDEFGHIJK", "First video")};</script>""")
+                    else ResearchResponse(request.url, 403, "Watch denied")
+                }
+                "youtube-player-client" -> ResearchResponse(request.url, 200, directPlayerJson(secondId, "Client-only video"))
+                else -> error("Unexpected stage when client-only extraction supplies full metadata: ${request.stage}")
+            }
+        }
+        val resolver = YouTubeInspectionResolver(transport, usePublicPlayerClients = true)
+        val first = resolver.inspect(canonical)
+        assertEquals("First video", first.media.single().title)
+        assertEquals(1, transport.requests.size)
+
+        val second = resolver.inspect(secondCanonical)
+        val item = second.media.single()
+        assertEquals(secondId, item.id)
+        assertEquals("Client-only video", item.title)
+        assertEquals(15_000L, item.durationMs)
+        assertEquals("https://owned.test/$secondId.mp4", item.representations.single().url)
+        assertTrue(item.representations.single().selectable)
+        val post = transport.requests.single { it.stage == "youtube-player-client" }
+        assertEquals("POST", post.method)
+        assertEquals("cached-visitor-1", post.headers["X-Goog-Visitor-Id"])
+        val body = Json.parseToJsonElement(assertNotNull(post.body)).jsonObject
+        assertEquals(secondId, body.text("videoId"))
+        assertEquals("VISIONOS", body.obj("context")?.obj("client")?.text("clientName"))
+        assertEquals("cached-visitor-1", body.obj("context")?.obj("client")?.text("visitorData"))
+        assertEquals(20456L, body.obj("playbackContext")?.obj("contentPlaybackContext")?.number("signatureTimestamp"))
+        assertFalse(second.requestPlan.toString().contains("cached-visitor-1"))
+    }
+
+    @Test fun watchFailureClientOnlyFallbackReturnsToOEmbedWhenClientsYieldNoMedia() = runTest {
+        var watchCalls = 0
+        val transport = RecordingTransport { request ->
+            when (request.stage) {
+                "youtube-watch" -> {
+                    watchCalls++
+                    if (watchCalls == 1) ResearchResponse(request.url, 200,
+                        """<script>ytcfg.set(${observedConfig("cached-visitor-2")});var ytInitialPlayerResponse=${directPlayerJson("ABCDEFGHIJK", "First video")};</script>""")
+                    else ResearchResponse(request.url, 503, "Watch unavailable")
+                }
+                "youtube-player-client" -> ResearchResponse(request.url, 503, "Client unavailable")
+                "youtube-oembed" -> ResearchResponse(request.url, 200, oembed)
+                else -> error("Unexpected stage: ${request.stage}")
+            }
+        }
+        val resolver = YouTubeInspectionResolver(transport, usePublicPlayerClients = true)
+        resolver.inspect(canonical)
+        transport.requests.clear()
+
+        val report = resolver.inspect(canonical)
+        assertEquals("Owned public title", report.media.single().title)
+        assertTrue(report.media.single().representations.isEmpty())
+        assertTrue(transport.requests.any { it.stage == "youtube-player-client" })
+        assertTrue(transport.requests.any { it.stage == "youtube-oembed" })
+    }
+
+    @Test fun watchSuccessWithoutObservedConfigReusesAndRetainsCachedVisitorData() = runTest {
+        val secondId = "ZYXWVUTSRQP"
+        val secondCanonical = "https://www.youtube.com/watch?v=$secondId"
+        val thirdId = "LMNOPQRSTUV"
+        val thirdCanonical = "https://www.youtube.com/watch?v=$thirdId"
+        var watchCalls = 0
+        val transport = RecordingTransport { request ->
+            when (request.stage) {
+                "youtube-watch" -> {
+                    watchCalls++
+                    when (watchCalls) {
+                        1 -> ResearchResponse(request.url, 200,
+                            """<script>ytcfg.set(${observedConfig("retained-visitor")});var ytInitialPlayerResponse=${directPlayerJson("ABCDEFGHIJK", "First video")};</script>""")
+                        2 -> ResearchResponse(request.url, 200,
+                            """<script>var ytInitialPlayerResponse={"videoDetails":{"videoId":"$secondId","title":"Watch without ytcfg","author":"Owner","lengthSeconds":"10","thumbnail":{"thumbnails":[{"url":"https://i.ytimg.com/vi/$secondId/hqdefault.jpg"}]}},"playabilityStatus":{"status":"OK"}};</script>""")
+                        else -> ResearchResponse(request.url, 429, "Rate limited")
+                    }
+                }
+                "youtube-player-client" -> {
+                    val requestedId = Json.parseToJsonElement(assertNotNull(request.body)).jsonObject.text("videoId")!!
+                    ResearchResponse(request.url, 200, directPlayerJson(requestedId, "Resolved $requestedId"))
+                }
+                else -> error("Unexpected stage: ${request.stage}")
+            }
+        }
+        val resolver = YouTubeInspectionResolver(transport, usePublicPlayerClients = true)
+        resolver.inspect(canonical)
+        transport.requests.clear()
+
+        val second = resolver.inspect(secondCanonical)
+        assertEquals("Watch without ytcfg", second.media.single().title)
+        assertTrue(second.media.single().representations.single().selectable)
+        assertTrue(second.diagnostics.none { it.code == "OBSERVED_WEB_CLIENT_CONTRACT" })
+        val secondPost = transport.requests.single { it.stage == "youtube-player-client" }
+        assertEquals("retained-visitor", secondPost.headers["X-Goog-Visitor-Id"])
+
+        transport.requests.clear()
+        val third = resolver.inspect(thirdCanonical)
+        assertEquals("Resolved $thirdId", third.media.single().title)
+        assertTrue(third.media.single().representations.single().selectable)
+        val thirdPost = transport.requests.single { it.stage == "youtube-player-client" }
+        assertEquals("retained-visitor", thirdPost.headers["X-Goog-Visitor-Id"])
+    }
+
+    @Test fun watchFailureDoesNotPostPublicClientsWhenDisabledOrUncached() = runTest {
+        var watchCalls = 0
+        val transport = RecordingTransport { request ->
+            when (request.stage) {
+                "youtube-watch" -> {
+                    watchCalls++
+                    if (watchCalls == 1) ResearchResponse(request.url, 200,
+                        """<script>ytcfg.set(${observedConfig("unused-visitor")});var ytInitialPlayerResponse=${directPlayerJson("ABCDEFGHIJK", "First video")};</script>""")
+                    else ResearchResponse(request.url, 403, "Watch denied")
+                }
+                "youtube-oembed" -> ResearchResponse(request.url, 200, oembed)
+                else -> error("Must not POST player clients when usePublicPlayerClients is false: ${request.stage}")
+            }
+        }
+        val resolver = YouTubeInspectionResolver(transport, usePublicPlayerClients = false)
+        resolver.inspect(canonical)
+        transport.requests.clear()
+        val report = resolver.inspect(canonical)
+        assertEquals("Owned public title", report.media.single().title)
+        assertEquals(listOf("youtube-watch", "youtube-oembed"), transport.requests.map { it.stage })
+    }
+
+    @Test fun newerObservedContractUpdatesCachedVisitorData() = runTest {
+        var watchCalls = 0
+        val transport = RecordingTransport { request ->
+            when (request.stage) {
+                "youtube-watch" -> {
+                    watchCalls++
+                    when (watchCalls) {
+                        1 -> ResearchResponse(request.url, 200,
+                            """<script>ytcfg.set(${observedConfig("visitor-v1")});var ytInitialPlayerResponse=${directPlayerJson("ABCDEFGHIJK", "First")};</script>""")
+                        2 -> ResearchResponse(request.url, 200,
+                            """<script>ytcfg.set(${observedConfig("visitor-v2")});var ytInitialPlayerResponse=${directPlayerJson("ABCDEFGHIJK", "Second")};</script>""")
+                        else -> ResearchResponse(request.url, 403, "Watch denied")
+                    }
+                }
+                "youtube-player-client" -> ResearchResponse(request.url, 200, directPlayerJson("ABCDEFGHIJK", "Third"))
+                else -> error("Unexpected stage: ${request.stage}")
+            }
+        }
+        val resolver = YouTubeInspectionResolver(transport, usePublicPlayerClients = true)
+        resolver.inspect(canonical)
+        resolver.inspect(canonical)
+        transport.requests.clear()
+        val third = resolver.inspect(canonical)
+        assertEquals("Third", third.media.single().title)
+        val post = transport.requests.single { it.stage == "youtube-player-client" }
+        assertEquals("visitor-v2", post.headers["X-Goog-Visitor-Id"])
     }
 }

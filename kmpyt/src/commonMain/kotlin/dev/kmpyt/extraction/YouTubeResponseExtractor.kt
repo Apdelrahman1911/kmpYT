@@ -20,6 +20,7 @@ class YouTubeResponseExtractor(
     programLoader: YouTubePlayerProgramLoader? = null,
     private val integrity: YouTubeIntegrityContextManager? = null,
     private val nowEpochMs: (() -> Long)? = null,
+    private val observed: YouTubeClientContract? = null,
 ) {
     private val ownsProgramLoader = programLoader == null
     private val programLoader = programLoader ?: YouTubePlayerProgramLoader(transport, compiler)
@@ -36,12 +37,12 @@ class YouTubeResponseExtractor(
         var transformedBy: YouTubeUrlTransforms? = null
         var memoizedTransforms: YouTubeUrlTransforms? = null
 
-        suspend fun parsed(candidate: ResearchResponse, client: YouTubeClientContract?): ProviderResult {
+        suspend fun parsed(candidate: ResearchResponse, client: YouTubeClientContract?, allowProgramLoad: Boolean = true): ProviderResult {
             val current = context.copy(responseUrl = candidate.url, nowEpochMs = nowEpochMs?.invoke() ?: context.nowEpochMs)
             val provider = YouTubeProvider(sabrClientInfo = client?.sabrClientInfoOrNull(), audioOnly = options.audioOnly)
             val prepared = provider.prepare(candidate.body)
             var result = provider.parse(current, prepared, candidate.body)
-            if (requiresAuthorization(result) || !needsTransforms(result, candidate.body)) return result
+            if (!allowProgramLoad || requiresAuthorization(result) || !needsTransforms(result, candidate.body)) return result
             val candidateReference = programLoader.discover(current, candidate.body)
             val wantedReference = candidateReference ?: initialReference
             if (loaded == null || wantedReference != null && loaded?.scriptUrl != wantedReference) {
@@ -60,13 +61,17 @@ class YouTubeResponseExtractor(
 
         // Only a declaration on this response can bind its initial formats. A
         // configured fallback contract has not supplied that response yet.
-        val initialClient = YouTubeObservedWebClient.discover(context.copy(responseUrl = response.url), response.body)
-        var best = if (response.status in 200..299) parsed(response, initialClient) else ProviderResult(emptyList(),
+        val initialClient = observed ?: YouTubeObservedWebClient.discover(context.copy(responseUrl = response.url), response.body)
+        // When public progressive alternatives are requested, defer player-program
+        // loading past the initial watch parse so public clients (e.g. VISIONOS)
+        // that return direct progressive/HLS URLs avoid downloading/compiling JS.
+        var best = if (response.status in 200..299) parsed(response, initialClient, allowProgramLoad = !options.requestPublicProgressiveAlternatives) else ProviderResult(emptyList(),
             listOf(diagnostic("INITIAL_PLAYER_HTTP_UNAVAILABLE", "The initial player response returned HTTP ${response.status}.")))
         if (response.status in setOf(401, 403, 429)) return best.copy(diagnostics = (best.diagnostics +
             diagnostic("INITIAL_PLAYER_ACCESS_OR_RATE_LIMIT", "The initial response requires access or is rate limited. No alternate client request was attempted.")).distinct())
         if (requiresAuthorization(best)) return best.copy(diagnostics = (best.diagnostics +
             diagnostic("CLIENT_FALLBACK_AUTHORIZATION_REQUIRED", "The supplied player response requires account/age authorization. No alternate client or transform was used to bypass it.")).distinct())
+        if (best.diagnostics.any { it.code == "PLAYER_TERMINAL_ERROR" }) return best.copy(diagnostics = (best.diagnostics + diagnostics).distinct())
         val usable = best.media.flatMap { it.representations }.filter(Representation::selectable)
         val initialCatalogue = best.media.flatMap { it.representations }
         val declaredAudioOnly = initialCatalogue.isNotEmpty() && initialCatalogue.all { it.role == TrackRole.AUDIO }
@@ -258,7 +263,7 @@ class YouTubeResponseExtractor(
             dev.kmpyt.youtube.YouTubeFormatCapabilities.pairingProblem(it, null) == null } ||
             progressive.filter { it.role == TrackRole.VIDEO }.any { video -> audio.any { track ->
                 dev.kmpyt.youtube.YouTubeFormatCapabilities.pairingProblem(video, track) == null
-            } } || allowAudioOnly && media.representations.all { it.role == TrackRole.AUDIO } && audio.any {
+            } } || (options.audioOnly || (allowAudioOnly && media.representations.all { it.role == TrackRole.AUDIO })) && audio.any {
                 dev.kmpyt.youtube.YouTubeFormatCapabilities.pairingProblem(it, null) == null
             }
     }

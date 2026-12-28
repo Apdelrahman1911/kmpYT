@@ -25,6 +25,9 @@ class YouTubeInspectionResolver(
     /** Request order of the pinned public profiles, by client name. */
     private val publicClientOrder: List<String> = YouTubePublicPlayerClients.DEFAULT_ORDER,
 ) {
+    @kotlin.concurrent.Volatile
+    private var lastObserved: YouTubeClientContract? = null
+
     suspend fun inspect(input: String, nowEpochMs: Long = 0, audioOnly: Boolean = false): ExtractionReport {
         val started = TimeSource.Monotonic.markNow()
         fun responseTime(): Long = if (nowEpochMs > 0)
@@ -36,30 +39,29 @@ class YouTubeInspectionResolver(
             ExtractionDiagnostic("youtube-url", "VIDEO_ID_RECOGNIZED", "Recognized YouTube video $videoId."),
         )
         val requests = mutableListOf<ResearchRequest>()
-        val watch = fetch(canonical, canonical, "youtube-watch", "text/html", requests, diagnostics)
-        var item: ExtractedMedia? = null
-        if (watch != null) {
-            val context = ExtractionContext(canonical, watch.url, nowEpochMs)
-            val observed = if (useObservedWebClient) YouTubeObservedWebClient.discover(context, watch.body) else null
-            if (observed != null) diagnostics += ExtractionDiagnostic("youtube-player-client", "OBSERVED_WEB_CLIENT_CONTRACT",
-                "Read the WEB client and signature timestamp declared by this watch page. This is an undocumented browser interface; account credentials and integrity state are not inferred from it.")
-            val traced = ResearchTransport { request ->
-                // Diagnostic receipts carry no response context, API keys, visitor IDs,
-                // cookies or signed URLs. The original request only reaches transport.
-                requests += request.copy(url = ResearchRedaction.url(request.url), headers = emptyMap(), body = null)
-                transport.execute(request)
-            }
-            val publicClients = if (usePublicPlayerClients && observed != null) YouTubePublicPlayerClients.fromObservedWeb(observed, publicClientOrder) else emptyList()
+        val traced = ResearchTransport { request ->
+            // Diagnostic receipts carry no response context, API keys, visitor IDs,
+            // cookies or signed URLs. The original request only reaches transport.
+            requests += request.copy(url = ResearchRedaction.url(request.url), headers = emptyMap(), body = null)
+            transport.execute(request)
+        }
+        suspend fun runExtractor(
+            context: ExtractionContext,
+            response: ResearchResponse,
+            observed: YouTubeClientContract?,
+            publicClients: List<YouTubeClientContract>,
+        ): ProviderResult {
             suspend fun extract(programs: YouTubePlayerProgramLoader?): ProviderResult {
                 val extractor = YouTubeResponseExtractor(traced, compiler = compiler, programLoader = programs, nowEpochMs = ::responseTime,
+                    observed = observed,
                     options = YouTubeResponseExtractionOptions(audioOnly = audioOnly, clients = publicClients + listOfNotNull(observed),
                         requestObservedProgressiveAlternatives = true,
                         requestPublicProgressiveAlternatives = publicClients.isNotEmpty()))
-                return try { extractor.extract(context, watch) } finally { extractor.close() }
+                return try { extractor.extract(context, response) } finally { extractor.close() }
             }
             // Public watch requests happen before taking the program lease, so
             // another video's metadata fetch can overlap a slow first compilation.
-            val parsed = programCache?.use { programs ->
+            return programCache?.use { programs ->
                 val result = extract(programs)
                 // Do not retain a VM that stopped producing valid transforms.
                 // The next inspection may recreate it from the declared program.
@@ -67,18 +69,51 @@ class YouTubeInspectionResolver(
                         "THROTTLING_PARAMETER_UNRESOLVED", "SABR_THROTTLING_PARAMETER_UNRESOLVED") }) programs.clear()
                 result
             } ?: extract(null)
+        }
+        val watch = fetch(canonical, canonical, "youtube-watch", "text/html", requests, diagnostics)
+        var item: ExtractedMedia? = null
+        var terminalError = false
+        if (watch != null) {
+            val context = ExtractionContext(canonical, watch.url, nowEpochMs)
+            val observed = if (useObservedWebClient) YouTubeObservedWebClient.discover(context, watch.body) else null
+            if (observed != null) {
+                lastObserved = observed
+                diagnostics += ExtractionDiagnostic("youtube-player-client", "OBSERVED_WEB_CLIENT_CONTRACT",
+                    "Read the WEB client and signature timestamp declared by this watch page. This is an undocumented browser interface; account credentials and integrity state are not inferred from it.")
+            }
+            val publicClientSource = observed ?: lastObserved
+            val publicClients = if (usePublicPlayerClients && publicClientSource != null) {
+                YouTubePublicPlayerClients.fromObservedWeb(publicClientSource, publicClientOrder)
+            } else emptyList()
+            val parsed = runExtractor(context, watch, observed, publicClients)
             diagnostics += parsed.diagnostics
+            terminalError = parsed.diagnostics.any { it.code == "PLAYER_TERMINAL_ERROR" }
             item = parsed.media.firstOrNull { it.id == videoId }
-            val metadata = YouTubePublicMetadata.fromHtml(watch.body, canonical)
-            if (metadata != null) {
-                item = merge(item, metadata, videoId, canonical)
-                diagnostics += ExtractionDiagnostic("youtube-watch", "PUBLIC_HTML_METADATA", "Read identifying metadata supplied in the watch page. Duration is included only when the response supplies it.")
+            if (item == null || item.title.isBlank() || item.thumbnailUrl == null || item.durationMs == null || item.artist.isNullOrBlank()) {
+                val metadata = YouTubePublicMetadata.fromHtml(watch.body, canonical)
+                if (metadata != null) {
+                    item = merge(item, metadata, videoId, canonical)
+                    diagnostics += ExtractionDiagnostic("youtube-watch", "PUBLIC_HTML_METADATA", "Read identifying metadata supplied in the watch page. Duration is included only when the response supplies it.")
+                }
+            }
+        } else {
+            val cached = lastObserved
+            if (cached != null && usePublicPlayerClients) {
+                val publicClients = YouTubePublicPlayerClients.fromObservedWeb(cached, publicClientOrder)
+                if (publicClients.isNotEmpty()) {
+                    val context = ExtractionContext(canonical, canonical, nowEpochMs)
+                    val synthetic = ResearchResponse(canonical, 200, "")
+                    val parsed = runExtractor(context, synthetic, observed = null, publicClients = publicClients)
+                    diagnostics += parsed.diagnostics
+                    terminalError = parsed.diagnostics.any { it.code == "PLAYER_TERMINAL_ERROR" }
+                    item = parsed.media.firstOrNull { it.id == videoId }
+                }
             }
         }
 
         // A working metadata endpoint cannot repair a missing streamingData catalogue.
         // Avoid another request when the page already supplies all fields oEmbed can add.
-        if (item == null || item.title.isBlank() || item.thumbnailUrl == null || item.artist.isNullOrBlank()) {
+        if (!terminalError && (item == null || item.title.isBlank() || item.thumbnailUrl == null || item.artist.isNullOrBlank())) {
             val endpoint = "https://www.youtube.com/oembed?url=${canonical.encodeURLParameter()}&format=json"
             val response = fetch(endpoint, canonical, "youtube-oembed", "application/json", requests, diagnostics)
             if (response != null) {

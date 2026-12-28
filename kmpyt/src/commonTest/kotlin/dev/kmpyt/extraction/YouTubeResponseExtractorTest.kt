@@ -156,6 +156,53 @@ class YouTubeResponseExtractorTest {
         assertTrue(transport.requests.isEmpty())
     }
 
+    @Test fun terminalErrorStatusShortCircuitsBeforeClientFallback() = runTest {
+        val transport = RecordingTransport { error("Terminal error responses must not trigger alternate requests") }
+        val terminal = """{"playabilityStatus":{"status":"ERROR","reason":"Video unavailable"}}"""
+        val result = YouTubeResponseExtractor(transport, options = YouTubeResponseExtractionOptions(listOf(client("OWNED"))))
+            .extract(context, ResearchResponse(context.responseUrl, 200, terminal))
+        assertTrue(result.diagnostics.any { it.code == "PLAYER_UNAVAILABLE" })
+        assertTrue(result.diagnostics.any { it.code == "PLAYER_TERMINAL_ERROR" })
+        assertTrue(transport.requests.isEmpty())
+    }
+
+    @Test fun audioOnlyProgressiveAudioWithHlsManifestIsCompleteWithoutFallback() = runTest {
+        val body = """{"videoDetails":{"videoId":"ABCDEFGHIJK","title":"Owned"},"playabilityStatus":{"status":"OK"},
+            "streamingData":{"hlsManifestUrl":"https://owned.test/master.m3u8","adaptiveFormats":[
+            {"itag":140,"url":"https://owned.test/audio.m4a","mimeType":"audio/mp4; codecs=\"mp4a.40.2\""}]}}"""
+        val publicClient = client("TVHTML5").copy(provenance = YouTubeClientProvenance.PINNED_PUBLIC_CLIENT)
+        val audioOnlyTransport = RecordingTransport { error("Audio-only lookup with progressive audio must not fall back") }
+        val audioOnlyResult = YouTubeResponseExtractor(audioOnlyTransport, options = YouTubeResponseExtractionOptions(
+            clients = listOf(publicClient), requestPublicProgressiveAlternatives = true, audioOnly = true))
+            .extract(context, ResearchResponse(context.responseUrl, 200, body))
+        assertTrue(audioOnlyTransport.requests.isEmpty())
+        assertTrue(audioOnlyResult.media.single().representations.any { it.role == TrackRole.AUDIO && it.selectable })
+        assertTrue(audioOnlyResult.media.single().representations.any { it.transport == TransportKind.HLS && it.role == TrackRole.MUXED })
+
+        val fullTransport = RecordingTransport { ResearchResponse(it.url, 200, body) }
+        YouTubeResponseExtractor(fullTransport, options = YouTubeResponseExtractionOptions(
+            clients = listOf(publicClient), requestPublicProgressiveAlternatives = true, audioOnly = false))
+            .extract(context, ResearchResponse(context.responseUrl, 200, body))
+        assertEquals(1, fullTransport.requests.size)
+    }
+
+    @Test fun preDiscoveredObservedClientIsUsedWithoutRediscovering() = runTest {
+        val preDiscovered = client("WEB").copy(
+            clientContext = buildJsonObject { put("clientName", "WEB"); put("clientVersion", "pre-discovered-1") },
+            headers = mapOf("X-Youtube-Client-Name" to "1", "X-Youtube-Client-Version" to "pre-discovered-1"),
+            provenance = YouTubeClientProvenance.RESPONSE_DECLARED_BROWSER,
+        )
+        val sabrOnlyBody = """{"videoDetails":{"videoId":"ABCDEFGHIJK","title":"Owned"},"playabilityStatus":{"status":"OK"},
+            "playerConfig":{"mediaCommonConfig":{"mediaUstreamerRequestConfig":{"videoPlaybackUstreamerConfig":"AQID"}}},
+            "streamingData":{"serverAbrStreamingUrl":"https://owned.test/sabr","adaptiveFormats":[
+            {"itag":140,"lastModified":"123","mimeType":"audio/mp4","contentLength":"100"}]}}"""
+        val transport = RecordingTransport { error("No fallback expected") }
+        val result = YouTubeResponseExtractor(transport, observed = preDiscovered)
+            .extract(context, ResearchResponse(context.responseUrl, 200, sabrOnlyBody))
+        assertEquals(SabrClientInfo(1, "pre-discovered-1"), result.media.single().representations.single().sabr?.clientInfo)
+        assertTrue(transport.requests.isEmpty())
+    }
+
     @Test fun configurationRejectsRawCredentialsAndFramingAndTransportFailuresAreRedacted() = runTest {
         val transport = RecordingTransport { error("Cookie: private-token https://private.test/?token=private-value") }
         listOf("Cookie", "Authorization", "Host", "Content-Length").forEach { header ->
@@ -230,5 +277,80 @@ class YouTubeResponseExtractorTest {
         val one = client("OWNED")
         assertFailsWith<IllegalArgumentException> { YouTubeResponseExtractor(transport, options = YouTubeResponseExtractionOptions(listOf(one, one))) }
         assertFailsWith<IllegalArgumentException> { YouTubeResponseExtractor(transport, options = YouTubeResponseExtractionOptions(listOf(one.copy(headers = mapOf("X-Youtube-Client-Version" to "different"))))) }
+    }
+
+    @Test fun publicProgressiveLookupDefersInitialProgramLoadWhenPublicClientNeedsNoTransforms() = runTest {
+        val publicClient = client("VISIONOS").copy(provenance = YouTubeClientProvenance.PINNED_PUBLIC_CLIENT, signatureTimestamp = 54321L)
+        val initialWithCipher = "<script>var ytInitialPlayerResponse=${cipherBody()};</script><script src='/player.js'></script>"
+        val directReply = """{"videoDetails":{"videoId":"ABCDEFGHIJK","title":"Owned"},"playabilityStatus":{"status":"OK"},
+            "streamingData":{"formats":[{"itag":18,"url":"https://owned.test/direct.mp4","mimeType":"video/mp4; codecs=\"avc1.42001E, mp4a.40.2\""}]}}"""
+        val transport = RecordingTransport { request ->
+            assertEquals("POST", request.method, "Player JS must not be fetched when a public client supplies direct progressive media")
+            ResearchResponse(request.url, 200, directReply)
+        }
+        val extractor = YouTubeResponseExtractor(transport, options = YouTubeResponseExtractionOptions(
+            clients = listOf(publicClient), programBinding = binding, requestPublicProgressiveAlternatives = true))
+        try {
+            val result = extractor.extract(context, ResearchResponse(context.responseUrl, 200, initialWithCipher))
+            assertEquals(listOf("POST"), transport.requests.map { it.method })
+            val selectable = result.media.single().representations.filter(Representation::selectable)
+            assertEquals(listOf("https://owned.test/direct.mp4"), selectable.map { it.url })
+            assertTrue(result.diagnostics.any { it.code == "PLAYER_CLIENT_SIGNATURE_TIMESTAMP" && it.message.contains("signatureTimestamp=54321") && it.message.contains("origin=observed-config") })
+        } finally { extractor.close() }
+    }
+
+    @Test fun publicProgressiveLookupStillLoadsProgramWhenSubsequentClientReplyNeedsTransforms() = runTest {
+        val publicClient = client("TVHTML5").copy(provenance = YouTubeClientProvenance.PINNED_PUBLIC_CLIENT, signatureTimestamp = 54321L)
+        val initialWithThrottledSabr = """<script>var ytInitialPlayerResponse={"videoDetails":{"videoId":"ABCDEFGHIJK","title":"Owned"},"playabilityStatus":{"status":"OK"},
+            "playerConfig":{"mediaCommonConfig":{"mediaUstreamerRequestConfig":{"videoPlaybackUstreamerConfig":"AQID"}}},
+            "streamingData":{"serverAbrStreamingUrl":"https://owned.test/sabr?n=abc","adaptiveFormats":[
+            {"itag":140,"lastModified":"123","mimeType":"audio/mp4","contentLength":"100"}]}};</script><script src="/player.js"></script>"""
+        val transport = RecordingTransport { request ->
+            when (request.method) {
+                "POST" -> ResearchResponse(request.url, 200, cipherBody())
+                "GET" -> {
+                    assertEquals("https://owned.test/player.js", request.url)
+                    ResearchResponse(request.url, 200, program)
+                }
+                else -> error("Unexpected request: ${request.method}")
+            }
+        }
+        val extractor = YouTubeResponseExtractor(transport, options = YouTubeResponseExtractionOptions(
+            clients = listOf(publicClient), programBinding = binding, requestPublicProgressiveAlternatives = true))
+        try {
+            val result = extractor.extract(context, ResearchResponse(context.responseUrl, 200, initialWithThrottledSabr))
+            assertEquals(listOf("POST", "GET"), transport.requests.map { it.method })
+            val progressive = result.media.single().representations.single { it.transport == TransportKind.PROGRESSIVE }
+            assertTrue(progressive.selectable, progressive.unavailableReason)
+            val mediaUrl = Url(requireNotNull(progressive.url))
+            assertEquals("fedcba", mediaUrl.parameters["sig"])
+            assertEquals("cba", mediaUrl.parameters["n"])
+        } finally { extractor.close() }
+    }
+
+    @Test fun withoutPublicProgressiveLookupInitialProgramLoadSuppliesCompiledSignatureTimestampFallback() = runTest {
+        val initialWithThrottledSabr = """<script>var ytInitialPlayerResponse={"videoDetails":{"videoId":"ABCDEFGHIJK","title":"Owned"},"playabilityStatus":{"status":"OK"},
+            "streamingData":{"serverAbrStreamingUrl":"https://owned.test/sabr?n=abc","adaptiveFormats":[
+            {"itag":140,"mimeType":"audio/mp4","contentLength":"100"}]}};</script><script src="/player.js"></script>"""
+        val directReply = """{"videoDetails":{"videoId":"ABCDEFGHIJK","title":"Owned"},"playabilityStatus":{"status":"OK"},
+            "streamingData":{"formats":[{"itag":18,"url":"https://owned.test/direct.mp4","mimeType":"video/mp4; codecs=\"avc1.42001E, mp4a.40.2\""}]}}"""
+        val transport = RecordingTransport { request ->
+            when (request.method) {
+                "GET" -> ResearchResponse(request.url, 200, program)
+                "POST" -> {
+                    val body = Json.parseToJsonElement(requireNotNull(request.body)).jsonObject
+                    assertEquals(12345L, body.obj("playbackContext")!!.obj("contentPlaybackContext")!!.number("signatureTimestamp"))
+                    ResearchResponse(request.url, 200, directReply)
+                }
+                else -> error("Unexpected request: ${request.method}")
+            }
+        }
+        val extractor = YouTubeResponseExtractor(transport, options = YouTubeResponseExtractionOptions(
+            clients = listOf(client("OWNED")), programBinding = binding, requestPublicProgressiveAlternatives = false))
+        try {
+            val result = extractor.extract(context, ResearchResponse(context.responseUrl, 200, initialWithThrottledSabr))
+            assertEquals(listOf("GET", "POST"), transport.requests.map { it.method })
+            assertTrue(result.diagnostics.any { it.code == "PLAYER_CLIENT_SIGNATURE_TIMESTAMP" && it.message.contains("signatureTimestamp=12345") && it.message.contains("origin=compiled-player") })
+        } finally { extractor.close() }
     }
 }

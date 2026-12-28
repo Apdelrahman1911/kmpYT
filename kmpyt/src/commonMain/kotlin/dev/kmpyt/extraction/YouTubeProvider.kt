@@ -97,6 +97,8 @@ class YouTubeProvider(private val transforms: YouTubeUrlTransforms? = null,
             var restriction = status?.takeIf { it != "OK" }?.let {
                 diagnostic(if (it == "LOGIN_REQUIRED" || it == "AGE_CHECK_REQUIRED") "AUTHORIZATION_REQUIRED" else "PLAYER_UNAVAILABLE",
                     "Player reports $it. This reader does not authenticate, bypass restrictions, or repair that response.")
+                if (it == "ERROR") diagnostic("PLAYER_TERMINAL_ERROR",
+                    "Player reports terminal ERROR status; the video is unavailable.")
                 "Player reports $it"
             }
             val sourceWaitMs = SourceAvailability.waitMillis(player)

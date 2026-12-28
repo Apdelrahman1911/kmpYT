@@ -85,4 +85,85 @@ class YouTubePlayerProgramLoaderTest {
         val cancelled = RecordingTransport { throw CancellationException("cancel") }
         assertFailsWith<CancellationException> { YouTubePlayerProgramLoader(cancelled).load(context, """{"jsUrl":"/player.js"}""", binding) }
     }
+
+    @Test fun deterministicCompilationRejectionsAreNegativeCachedBoundedAndCleared() = runTest {
+        for (code in listOf("PLAYER_PROGRAM_TOKEN_LIMIT", "PLAYER_CONTEXT_STRUCTURE_UNSUPPORTED")) {
+            var compiles = 0
+            val compiler = YouTubePlayerProgramCompiler { _, _ ->
+                compiles++
+                YouTubeProgramCompilation(null, listOf(ExtractionDiagnostic("youtube-player-program", code, "Deterministic rejection")))
+            }
+            val transport = RecordingTransport { ResearchResponse(it.url, 200, "rejected program") }
+            val loader = YouTubePlayerProgramLoader(transport, compiler = compiler, cacheEntries = 2)
+            val pageA = """{"jsUrl":"/player-a.js"}"""
+            val pageB = """{"jsUrl":"/player-b.js"}"""
+            val pageC = """{"jsUrl":"/player-c.js"}"""
+
+            val first = loader.load(context, pageA, binding)
+            assertFalse(first.cacheHit)
+            assertNull(first.compilation?.transforms)
+            assertTrue(first.diagnostics.any { it.code == code })
+            assertEquals(1, transport.requests.size)
+            assertEquals(1, compiles)
+
+            // Same (url, binding) hits negative cache without HTTP GET or recompile.
+            val cached = loader.load(context, pageA, binding)
+            assertTrue(cached.cacheHit)
+            assertEquals(first.compilation, cached.compilation)
+            assertTrue(cached.diagnostics.any { it.code == code })
+            assertEquals(1, transport.requests.size)
+            assertEquals(1, compiles)
+
+            // Different binding is a distinct key and fetches again.
+            val otherBinding = YouTubeProgramBinding("otherSig", "otherN")
+            val differentBinding = loader.load(context, pageA, otherBinding)
+            assertFalse(differentBinding.cacheHit)
+            assertEquals(2, transport.requests.size)
+            assertEquals(2, compiles)
+
+            // Refresh (pageA, binding) as MRU, then insert pageB to evict (pageA, otherBinding),
+            // then insert pageC to evict (pageA, binding) — bounded by cacheEntries = 2.
+            assertTrue(loader.load(context, pageA, binding).cacheHit)
+            assertFalse(loader.load(context, pageB, binding).cacheHit)
+            assertEquals(3, transport.requests.size)
+            assertTrue(loader.load(context, pageA, binding).cacheHit)
+            assertFalse(loader.load(context, pageC, binding).cacheHit)
+            assertEquals(4, transport.requests.size)
+            // pageB was LRU among {pageB, pageA} before pageC was inserted, so pageB was evicted.
+            assertFalse(loader.load(context, pageB, binding).cacheHit)
+            assertEquals(5, transport.requests.size)
+
+            // clear() clears the rejected map too.
+            loader.clear()
+            assertFalse(loader.load(context, pageC, binding).cacheHit)
+            assertEquals(6, transport.requests.size)
+        }
+    }
+
+    @Test fun transientCompilerAndRuntimeFailuresAreNotNegativeCached() = runTest {
+        var attempts = 0
+        val throwingCompiler = YouTubePlayerProgramCompiler { _, _ ->
+            attempts++
+            error("transient compiler error")
+        }
+        val throwingTransport = RecordingTransport { ResearchResponse(it.url, 200, program) }
+        val throwingLoader = YouTubePlayerProgramLoader(throwingTransport, compiler = throwingCompiler)
+        val page = """{"jsUrl":"/player.js"}"""
+        assertNull(throwingLoader.load(context, page, binding).compilation)
+        assertNull(throwingLoader.load(context, page, binding).compilation)
+        assertEquals(2, throwingTransport.requests.size)
+        assertEquals(2, attempts)
+
+        val runtimeUnavailableCompiler = YouTubePlayerProgramCompiler { _, _ ->
+            YouTubeProgramCompilation(null, listOf(
+                ExtractionDiagnostic("youtube-player-program", "PLAYER_PROGRAM_TOKEN_LIMIT", "Classic limit"),
+                ExtractionDiagnostic("youtube-player-program", "PLAYER_CONTEXT_RUNTIME_UNAVAILABLE", "Transient VM startup error"),
+            ))
+        }
+        val runtimeTransport = RecordingTransport { ResearchResponse(it.url, 200, program) }
+        val runtimeLoader = YouTubePlayerProgramLoader(runtimeTransport, compiler = runtimeUnavailableCompiler)
+        assertFalse(runtimeLoader.load(context, page, binding).cacheHit)
+        assertFalse(runtimeLoader.load(context, page, binding).cacheHit)
+        assertEquals(2, runtimeTransport.requests.size)
+    }
 }

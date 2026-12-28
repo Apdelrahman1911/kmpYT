@@ -34,6 +34,7 @@ class YouTubePlayerProgramLoader(
 ) {
     private val mutex = Mutex()
     private val cache = linkedMapOf<ProgramKey, YouTubeProgramCompilation>()
+    private val rejected = linkedMapOf<ProgramKey, YouTubeProgramCompilation>()
     private data class ProgramKey(val url: String, val binding: YouTubeProgramBinding)
 
     init { require(cacheEntries in 1..16) { "Invalid player-program cache bound" } }
@@ -66,6 +67,13 @@ class YouTubePlayerProgramLoader(
                             "SIGNATURE_PROGRAM_COMPILED", "THROTTLING_PROGRAM_COMPILED") },
                     cacheHit = true)
             }
+            rejected.remove(key)?.let { found ->
+                rejected[key] = found
+                return@withLock LoadedYouTubePlayerProgram(url, found,
+                    listOf(diagnostic("PLAYER_PROGRAM_CACHE_HIT", "Reused the previously rejected player program analysis for ${ResearchRedaction.url(url)}.")) +
+                        found.diagnostics,
+                    cacheHit = true)
+            }
             stored(url, key)?.let { return@withLock it }
             val response = try {
                 requestTransport.execute(ResearchRequest("GET", url, mapOf("Accept" to "application/javascript, text/javascript"), stage = "youtube-player-program"))
@@ -96,10 +104,14 @@ class YouTubePlayerProgramLoader(
             }
             // A native VM startup failure may be transient. Persist only usable
             // programs so a later inspection can retry the actual declared source.
+            // Deterministic compilation rejections are negative-cached in memory only
+            // to avoid repeating multi-megabyte downloads of an unsupported program.
             if (compiled.transforms != null) {
                 remember(key, compiled)
                 try { store?.write(url, response.body) } catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { /* Storage is an optimization; the prepared program remains usable. */ }
+            } else if (isDeterministicRejection(compiled)) {
+                rememberRejected(key, compiled)
             }
             LoadedYouTubePlayerProgram(url, compiled, listOf(receipt) + compiled.diagnostics)
         }
@@ -142,15 +154,28 @@ class YouTubePlayerProgramLoader(
     }
 
     private fun remember(key: ProgramKey, compiled: YouTubeProgramCompilation) {
+        rejected.remove(key)
         cache[key] = compiled
         while (cache.size > cacheEntries) cache.remove(cache.keys.first())?.transforms?.let { discarded ->
             runCatching { discarded.close() }
         }
     }
 
+    private fun isDeterministicRejection(compiled: YouTubeProgramCompilation): Boolean =
+        compiled.transforms == null &&
+            compiled.diagnostics.any { it.code in DETERMINISTIC_REJECTION_CODES } &&
+            compiled.diagnostics.none { it.code == "PLAYER_CONTEXT_RUNTIME_UNAVAILABLE" }
+
+    private fun rememberRejected(key: ProgramKey, compiled: YouTubeProgramCompilation) {
+        rejected.remove(key)
+        rejected[key] = compiled
+        while (rejected.size > cacheEntries) rejected.remove(rejected.keys.first())
+    }
+
     suspend fun clear() = mutex.withLock {
         val discarded = cache.values.mapNotNull { it.transforms }
         cache.clear()
+        rejected.clear()
         // Cleanup is best effort for every entry; one native shutdown failure must not
         // retain the other sessions or expose runtime exception payloads to diagnostics.
         discarded.forEach { runCatching { it.close() } }
@@ -186,5 +211,6 @@ class YouTubePlayerProgramLoader(
         private val JSON_REFERENCE = Regex("\"(?:PLAYER_JS_URL|jsUrl)\"\\s*:\\s*(\"(?:\\\\.|[^\"\\\\])*\")")
         private val SCRIPT_REFERENCE = Regex("<script\\b[^>]*\\bsrc\\s*=\\s*(['\"])([\\s\\S]*?)\\1", RegexOption.IGNORE_CASE)
         private val PUBLIC_PLAYER_PATH = Regex("/s/player/[A-Za-z0-9_-]{1,64}/[A-Za-z0-9_./-]{1,256}/base\\.js")
+        private val DETERMINISTIC_REJECTION_CODES = setOf("PLAYER_PROGRAM_TOKEN_LIMIT", "PLAYER_CONTEXT_STRUCTURE_UNSUPPORTED")
     }
 }
